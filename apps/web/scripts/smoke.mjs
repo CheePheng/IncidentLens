@@ -20,7 +20,8 @@ async function page(width, height) {
   const ctx = await browser.newContext({ viewport: { width, height }, deviceScaleFactor: 1 });
   const p = await ctx.newPage();
   p.on("console", (m) => {
-    if (m.type() === "error" || m.type() === "warning") problems.push(`[${width}px console.${m.type()}] ${m.text()}`);
+    if (m.type() === "error" || m.type() === "warning")
+      problems.push(`[${width}px console.${m.type()}] ${m.text()}`);
   });
   p.on("pageerror", (e) => problems.push(`[${width}px pageerror] ${e.message}`));
   return p;
@@ -32,8 +33,13 @@ await d.waitForSelector("text=Choose an incident");
 await d.screenshot({ path: `${OUT}/home-desktop.png`, fullPage: true });
 
 await d.goto(`${BASE}/incidents/order-latency-slo`);
-await d.waitForSelector("text=Report accepted", { timeout: 60_000 }).catch(() => problems.push("no 'Report accepted' within 60s"));
-await d.getByRole("button", { name: "Skip to end" }).click().catch(() => {});
+await d
+  .waitForSelector("text=Report accepted", { timeout: 60_000 })
+  .catch(() => problems.push("no 'Report accepted' within 60s"));
+await d
+  .getByRole("button", { name: "Skip to end" })
+  .click()
+  .catch(() => {});
 await d.waitForTimeout(500);
 await d.screenshot({ path: `${OUT}/incident-desktop.png`, fullPage: true });
 await d.getByRole("button", { name: "Compare with the known answer" }).click();
@@ -44,8 +50,14 @@ await d.getByRole("tab", { name: "Telemetry" }).click();
 await d.waitForSelector("text=Requests/min", { timeout: 30_000 });
 await d.screenshot({ path: `${OUT}/telemetry-services.png`, fullPage: true });
 await d.getByRole("tab", { name: "Metrics" }).click();
-await d.waitForSelector("figure svg", { timeout: 30_000 }).catch(() => problems.push("no metric chart"));
-await d.locator("select").nth(0).selectOption("inventory-db").catch((e) => problems.push(`select service: ${e.message}`));
+await d
+  .waitForSelector("figure svg", { timeout: 30_000 })
+  .catch(() => problems.push("no metric chart"));
+await d
+  .locator("select")
+  .nth(0)
+  .selectOption("inventory-db")
+  .catch((e) => problems.push(`select service: ${e.message}`));
 await d.waitForTimeout(800);
 const box = await d.locator("figure svg").boundingBox();
 if (box) await d.mouse.move(box.x + box.width * 0.8, box.y + box.height * 0.5);
@@ -57,8 +69,15 @@ await d.waitForTimeout(800);
 await d.screenshot({ path: `${OUT}/telemetry-logs.png`, fullPage: true });
 await d.getByRole("tab", { name: "Traces" }).click();
 await d.waitForTimeout(1200);
-await d.locator("ul li button").filter({ hasText: "ms" }).first().click().catch((e) => problems.push(`trace click: ${e.message}`));
-await d.waitForSelector("text=critical path", { timeout: 30_000 }).catch(() => problems.push("no trace waterfall"));
+await d
+  .locator("ul li button")
+  .filter({ hasText: "ms" })
+  .first()
+  .click()
+  .catch((e) => problems.push(`trace click: ${e.message}`));
+await d
+  .waitForSelector("text=critical path", { timeout: 30_000 })
+  .catch(() => problems.push("no trace waterfall"));
 await d.screenshot({ path: `${OUT}/telemetry-traces.png`, fullPage: true });
 await d.getByRole("tab", { name: "Agent trace" }).click();
 await d.waitForTimeout(500);
@@ -73,8 +92,13 @@ await m.goto(`${BASE}/`);
 await m.waitForSelector("text=Choose an incident");
 await m.screenshot({ path: `${OUT}/home-mobile.png`, fullPage: true });
 await m.goto(`${BASE}/incidents/checkout-errors-timeouts`);
-await m.waitForSelector("text=Report accepted", { timeout: 60_000 }).catch(() => problems.push("mobile: no report"));
-await m.getByRole("button", { name: "Skip to end" }).click().catch(() => {});
+await m
+  .waitForSelector("text=Report accepted", { timeout: 60_000 })
+  .catch(() => problems.push("mobile: no report"));
+await m
+  .getByRole("button", { name: "Skip to end" })
+  .click()
+  .catch(() => {});
 await m.waitForTimeout(500);
 await m.screenshot({ path: `${OUT}/incident-mobile.png`, fullPage: true });
 const overflow = await m.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);

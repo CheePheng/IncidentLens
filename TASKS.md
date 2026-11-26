@@ -38,8 +38,11 @@ Last updated: 2026-11-26 (step 8 deployed to https://incidentlens.doctorwilddoct
 
 ## Status
 
-Committed locally on `main` (not pushed): `9724b41` (steps 1–7 + Workers AI adapter), `5dc2571`
-(web app + gateway), and a docs/CI commit after it.
+Pushed to https://github.com/CheePheng/IncidentLens on 2026-11-26 (user confirmed). Before the
+first push, one CLAUDE.md line that named the topics to keep out of public docs was reworded in
+the unpushed local commits, so the public history never contained it. The first CI run failed on
+lint (an unformatted e2e script that a piped local check had hidden); fixed in the next commit.
+When checking locally, run `npx biome check .` without piping it, so its exit code counts.
 
 ### Verified (2026-11-26, third session)
 
@@ -102,8 +105,7 @@ Committed locally on `main` (not pushed): `9724b41` (steps 1–7 + Workers AI ad
 4. **Record the other scenarios** over the following days within the cap (about two runs a day
    while visitors also use live runs). Rebuild and redeploy to publish recordings; the About page
    scores them automatically.
-5. **Push to GitHub** only after the user confirms (CheePheng/IncidentLens, via the stored Git
-   Credential Manager login with `GCM_INTERACTIVE=never`). Then watch the first CI run.
+5. ~~Push to GitHub~~ Done 2026-11-26. Keep CI green; it runs on every push to `main`.
 6. ClickHouse backend + OTLP export + `deploy/` + CI contract tests (original step 9).
 7. More docs (original step 10): getting started, writing skills, adding a backend, evals,
    deployment, security; screenshots are in `docs/images` (from the e2e run).
