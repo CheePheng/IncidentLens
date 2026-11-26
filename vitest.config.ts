@@ -4,6 +4,6 @@ import { defineConfig } from "vitest/config";
 // config that runs inside workerd via @cloudflare/vitest-plugin.
 export default defineConfig({
   test: {
-    projects: ["packages/*"],
+    projects: ["packages/*", "apps/web"],
   },
 });

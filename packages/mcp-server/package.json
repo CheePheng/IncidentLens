@@ -18,5 +18,6 @@
   },
   "devDependencies": {
     "@modelcontextprotocol/client": "^2.4.0"
-  }
+  },
+  "sideEffects": false
 }

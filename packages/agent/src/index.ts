@@ -52,6 +52,13 @@ export {
   WRAP_UP_MESSAGE,
 } from "./prompts.js";
 export {
+  isRunRecording,
+  RECORDING_FORMAT,
+  type RecordedResult,
+  type RunRecording,
+  toRecording,
+} from "./recording.js";
+export {
   citedFindingIds,
   finalizeReport,
   type InvestigationReport,
@@ -95,3 +102,4 @@ export {
   type WorkersAiRunner,
   withoutThinking,
 } from "./workers-ai.js";
+export { WORKERS_AI_RUN } from "./workers-ai-settings.js";

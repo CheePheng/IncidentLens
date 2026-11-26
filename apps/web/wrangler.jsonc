@@ -1,0 +1,40 @@
+{
+  "$schema": "../../node_modules/wrangler/config-schema.json",
+  // Static assets (the React app and recorded investigations) are served without
+  // running the Worker; only /api/* reaches worker/index.ts, a metered gateway to
+  // Workers AI. The simulator, MCP tools and agent loop run in the browser.
+  "name": "incidentlens",
+  "main": "./worker/index.ts",
+  "compatibility_date": "2026-11-20",
+  "assets": {
+    "not_found_handling": "single-page-application",
+    "run_worker_first": ["/api/*"]
+  },
+  // Every AI call is metered by the Meter Durable Object (worker/meter-store.ts).
+  "ai": { "binding": "AI", "remote": true },
+  "durable_objects": {
+    "bindings": [{ "name": "METER", "class_name": "Meter" }]
+  },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Meter"] }],
+  // Bursts per visitor network; approximate and counted per Cloudflare location.
+  // The daily limits live in the Meter.
+  "ratelimits": [
+    { "name": "RUN_LIMIT", "namespace_id": "1201", "simple": { "limit": 4, "period": 60 } },
+    { "name": "AI_LIMIT", "namespace_id": "1202", "simple": { "limit": 30, "period": 60 } }
+  ],
+  "vars": {
+    // Workers AI's free allocation (10,000 neurons a day) is shared with other
+    // apps on the account. IncidentLens stays within its own cap, recordings included.
+    "DAILY_NEURON_CAP": "2000",
+    // Reserved for one visitor's live run; the agent wraps up before it runs out.
+    "RUN_RESERVE_NEURONS": "800",
+    "RECORDER_RUN_RESERVE_NEURONS": "900",
+    "VISITOR_RUNS_PER_DAY": "1",
+    "RUN_TTL_MINUTES": "20",
+    "LIVE_MODELS": "gemma-4",
+    "LIVE_RUNS": "on"
+  },
+  // Invocation logs are off so request details such as visitor IP addresses are
+  // not kept in Workers Logs; errors the Worker logs itself still are.
+  "observability": { "enabled": true, "logs": { "enabled": true, "invocation_logs": false } }
+}

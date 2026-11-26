@@ -554,8 +554,12 @@ export function gatewayRunner(opts: GatewayOptions): WorkersAiRunner {
     if (!res.ok || !body.response) {
       const code = body.error?.code ?? `http_${res.status}`;
       const message = body.error?.message ?? `gateway returned HTTP ${res.status}`;
-      // 5xx and "model_error" may succeed on a retry; budget, limits and bad requests will not.
-      const retryable = res.status >= 500 || code === "model_error";
+      // A failed or timed-out model call may succeed on a retry; budgets, limits,
+      // an exhausted allowance and bad requests will not.
+      const retryable =
+        code === "model_error" ||
+        code === "model_timeout" ||
+        (res.status >= 500 && code.startsWith("http_"));
       throw new WorkersAiError(code, message, retryable);
     }
     return body.response;

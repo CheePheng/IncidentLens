@@ -1,0 +1,92 @@
+@import "tailwindcss";
+
+/*
+ * Dark theme. Surfaces, inks and chart colors are the validated dark steps of
+ * the reference data-viz palette (series checked for CVD separation and 3:1
+ * contrast on the #191919 chart surface).
+ */
+@theme {
+  --font-sans: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  --font-mono: ui-monospace, "SF Mono", "Cascadia Mono", Menlo, Consolas, monospace;
+
+  --color-page: #0b0b0b;
+  --color-surface: #191919;
+  --color-raised: #222222;
+  --color-hover: #2a2a2a;
+  --color-grid: #303030;
+  --color-axis: #474747;
+  --color-ink: #efefef;
+  --color-ink-2: #a6a6a6;
+  --color-ink-3: #7c7c7c;
+
+  --color-accent: #338ced;
+  --color-accent-ink: #84b9f3;
+
+  --color-good: #0aac23;
+  --color-good-ink: #53c556;
+  --color-warning: #fbb315;
+  --color-serious: #f18a59;
+  --color-critical: #dc3c3d;
+  --color-critical-ink: #f08a8a;
+
+  --color-s1: #338ced;
+  --color-s2: #e76624;
+  --color-s3: #00a888;
+  --color-s4: #d28e05;
+  --color-s5: #e24d8b;
+  --color-s6: #0aac23;
+  --color-s7: #9887ef;
+  --color-s8: #eb6263;
+}
+
+:root {
+  color-scheme: dark;
+  background: var(--color-page);
+  color: var(--color-ink);
+  -webkit-text-size-adjust: 100%;
+}
+
+body {
+  margin: 0;
+  min-height: 100vh;
+  font-family: var(--font-sans);
+  line-height: 1.5;
+}
+
+.hairline {
+  border-color: rgba(255, 255, 255, 0.1);
+}
+
+.tabular {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Keyboard focus stays visible everywhere. */
+:focus-visible {
+  outline: 2px solid var(--color-accent);
+  outline-offset: 2px;
+  border-radius: 4px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  * {
+    animation: none !important;
+    transition: none !important;
+    scroll-behavior: auto !important;
+  }
+}
+
+@keyframes rise {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+.rise {
+  animation: rise 220ms ease-out both;
+}

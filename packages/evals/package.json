@@ -14,5 +14,6 @@
     "@incidentlens/telemetry": "0.1.0",
     "@incidentlens/scenarios": "0.1.0",
     "@incidentlens/agent": "0.1.0"
-  }
+  },
+  "sideEffects": false
 }
