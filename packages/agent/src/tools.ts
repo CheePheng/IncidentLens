@@ -71,6 +71,12 @@ export function isInternalTool(name: string): name is InternalToolName {
   return (INTERNAL_TOOL_NAMES as readonly string[]).includes(name);
 }
 
+/** The only tools offered once a run closes its investigation tools near a limit (`finishNearLimit`). */
+export const FINISH_TOOL_NAMES = ["record_finding", "submit_report"] as const;
+
+/** The only tool offered on the last turn of a run that closed its tools. */
+export const LAST_TURN_TOOL_NAMES = ["submit_report"] as const;
+
 /** Tools whose results must never be cleared by server-side context editing. */
 export const EVIDENCE_TOOLS = ["record_finding", "update_plan", "load_skill"];
 

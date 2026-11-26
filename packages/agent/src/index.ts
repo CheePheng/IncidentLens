@@ -46,9 +46,12 @@ export {
 export * from "./model.js";
 export {
   briefMessage,
+  FINISH_MESSAGE,
   type IncidentBriefLike,
+  LAST_TURN_MESSAGE,
   parseBrief,
   systemPrompt,
+  TOOLS_CLOSED_MESSAGE,
   WRAP_UP_MESSAGE,
 } from "./prompts.js";
 export {
@@ -68,8 +71,11 @@ export {
 } from "./report.js";
 export { type ScriptContext, ScriptedModelClient, type ScriptStep } from "./scripted.js";
 export {
+  EVIDENCE_TOOLS,
   type ExternalToolSpec,
+  FINISH_TOOL_NAMES,
   INTERNAL_TOOL_NAMES,
+  LAST_TURN_TOOL_NAMES,
   type SkillProvider,
   type ToolCallOutcome,
   type ToolProvider,
@@ -89,6 +95,7 @@ export {
   type GatewayRun,
   gatewayRunner,
   isAllowanceError,
+  NEVER_ELIDED_TOOLS,
   neuronsFor,
   toChatMessages,
   toChatTools,

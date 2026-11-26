@@ -23,9 +23,12 @@ import {
   BUDGET_MESSAGE,
   briefMessage,
   compactionSummary,
+  FINISH_MESSAGE,
   type IncidentBriefLike,
+  LAST_TURN_MESSAGE,
   NUDGE_MESSAGE,
   systemPrompt,
+  TOOLS_CLOSED_MESSAGE,
   WRAP_UP_MESSAGE,
 } from "./prompts.js";
 import {
@@ -36,8 +39,10 @@ import {
 } from "./report.js";
 import {
   type ExternalToolSpec,
+  FINISH_TOOL_NAMES,
   internalToolParams,
   isInternalTool,
+  LAST_TURN_TOOL_NAMES,
   LoadSkillInput,
   RecordFindingInput,
   type SkillProvider,
@@ -58,6 +63,13 @@ export interface Budgets {
   compactAtPromptTokens: number;
   /** Retries for transient tool errors. */
   maxToolRetries: number;
+  /**
+   * Close the investigation tools once the run is close to a limit: from then on only
+   * record_finding and submit_report are offered, so the last turns go to the report.
+   * A note alone is not enough for small models, which treat text next to tool results
+   * as telemetry. Off by default: changing the tool list mid-run breaks prompt caching.
+   */
+  finishNearLimit: boolean;
 }
 
 export const DEFAULT_BUDGETS: Readonly<Budgets> = Object.freeze({
@@ -68,6 +80,7 @@ export const DEFAULT_BUDGETS: Readonly<Budgets> = Object.freeze({
   maxWallMs: 15 * 60_000,
   compactAtPromptTokens: 400_000,
   maxToolRetries: 2,
+  finishNearLimit: false,
 });
 
 /** Everything needed to resume an investigation (serializable). */
@@ -97,6 +110,8 @@ export interface InvestigationState {
   neurons?: number;
   /** True once the "close to the limit" note was sent. */
   wrapUpSent?: boolean;
+  /** True once the investigation tools were closed (`finishNearLimit`). */
+  toolsClosed?: boolean;
   elapsedMs: number;
   trace: { traceId: string; spans: SpanRecord[] };
   rootSpanId: string;
@@ -222,6 +237,13 @@ export async function runInvestigation(opts: RunOptions): Promise<InvestigationR
       strict: opts.strictTools ?? true,
     }),
   ];
+  const finishNames = new Set<string>(FINISH_TOOL_NAMES);
+  const finishParams = toolParams.filter((t) => finishNames.has(t.name));
+  const lastTurnNames = new Set<string>(LAST_TURN_TOOL_NAMES);
+  const lastTurnParams = toolParams.filter((t) => lastTurnNames.has(t.name));
+  /** Closed tools leave record_finding and submit_report; the last turn leaves submit_report. */
+  const toolsFor = (turn: number) =>
+    !state.toolsClosed ? toolParams : turn >= budgets.maxTurns ? lastTurnParams : finishParams;
   const system = systemPrompt({
     skills: skillList,
     maxToolCalls: budgets.maxToolCalls,
@@ -392,6 +414,7 @@ export async function runInvestigation(opts: RunOptions): Promise<InvestigationR
   };
 
   const runExternal = async (use: ToolUseBlock, turn: number): Promise<ToolResultBlockParam> => {
+    if (state.toolsClosed) return result(use, TOOLS_CLOSED_MESSAGE, true);
     if (!allowed.has(use.name)) {
       return result(
         use,
@@ -520,7 +543,7 @@ export async function runInvestigation(opts: RunOptions): Promise<InvestigationR
       if (opts.signal) turnOpts.signal = opts.signal;
       if (opts.onTextDelta) turnOpts.onTextDelta = opts.onTextDelta;
       response = await model.createTurn(
-        { system, tools: toolParams, messages: state.messages },
+        { system, tools: toolsFor(turn), messages: state.messages },
         turnOpts,
       );
     } catch (err) {
@@ -588,7 +611,11 @@ export async function runInvestigation(opts: RunOptions): Promise<InvestigationR
     // so earlier turns stay untouched).
     if (!state.report && !state.wrapUpSent && nearLimit(state, budgets)) {
       state.wrapUpSent = true;
-      results.push(textBlockParam(WRAP_UP_MESSAGE));
+      if (budgets.finishNearLimit) state.toolsClosed = true;
+      results.push(textBlockParam(budgets.finishNearLimit ? FINISH_MESSAGE : WRAP_UP_MESSAGE));
+    }
+    if (state.toolsClosed && !state.report && state.turns === budgets.maxTurns - 1) {
+      results.push(textBlockParam(LAST_TURN_MESSAGE));
     }
     state.messages.push({ role: "user", content: results });
     if (state.report) finish("completed", "report submitted");
@@ -629,8 +656,10 @@ export async function runInvestigation(opts: RunOptions): Promise<InvestigationR
 
 /** True when the next turns should be spent on the report rather than more exploration. */
 function nearLimit(state: InvestigationState, budgets: Budgets): boolean {
+  // Closing the tools leaves three turns: record findings, submit, fix a rejected report.
+  const turnsLeft = budgets.finishNearLimit ? 3 : 2;
   return (
-    budgets.maxTurns - state.turns <= 2 ||
+    budgets.maxTurns - state.turns <= turnsLeft ||
     budgets.maxToolCalls - state.toolCalls <= 1 ||
     state.costUsd >= 0.7 * budgets.maxCostUsd ||
     (state.neurons ?? 0) >= 0.7 * budgets.maxNeurons

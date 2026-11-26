@@ -1,6 +1,7 @@
 # TASKS
 
-Last updated: 2026-11-26 (step 8 deployed to https://incidentlens.doctorwilddoctorwild.workers.dev; recordings pending, see Next steps).
+Last updated: 2026-11-26, evening (recorder key set; two calibration runs with Gemma 4, neither
+submitted a report; harness fixed and redeployed as b528fb51; recordings pending, see Next steps).
 
 ## User decisions so far
 
@@ -78,33 +79,50 @@ When checking locally, run `npx biome check .` without piping it, so its exit co
   (CSP with `frame-ancestors` for the portfolio, no `X-Frame-Options`), SPA deep links, `/api/status`
   (the very first call after deploy returned 500 while the new Durable Object was provisioned;
   every call since is 200), and `npm run e2e -w @incidentlens/web -- <url>` passes against
-  production. No live or recorded Workers AI run has happened yet.
-- **Recorder key not set.** Setting the `RECORDER_KEY` secret was blocked by the permission check
-  (needs the user's explicit yes); `.env` has no key yet.
-- No Workers AI run has happened yet, so the per-run neuron cost is an estimate (system prompt +
-  tool definitions ≈ 18k characters per turn, ≈ 45 neurons before tool results). The reservations
-  (visitor 800, recorder 900) and `WORKERS_AI_RUN` budgets must be calibrated on the first real run.
-- Gemma 4's behaviour with the full tool set and the `submit_report` schema is unknown; expect to
-  tune prompts or budgets after the first recordings.
+  production. Redeployed 2026-11-26 as 6d3cdd9d and b528fb51 (harness changes below).
+- **Recorder key set 2026-11-26** (user approved): `INCIDENTLENS_RECORDER_KEY` in the root `.env`
+  (gitignored), `RECORDER_KEY` secret on the Worker.
+- **Calibration runs, 2026-11-26** (Gemma 4 26B, `checkout-latency`, recorder runs through the
+  gateway; full results and recordings kept locally in `.incidentlens/runs/`, not published because
+  they ran on earlier harness versions):
+  1. Original harness: 12 turns, 9 tool calls, no findings, no report ("turn budget exhausted"),
+     796 neurons. It loaded the triage skill, planned twice and spotted `chg-4417` in its plan,
+     then kept exploring (four `get_service_dependencies` calls) past the wrap-up note. Likely
+     cause: the note rides along with a tool result, and the system prompt tells the model to
+     treat tool results as data, not instructions.
+  2. With `finishNearLimit` (tools closed three turns before the limit): 12 turns, 7 tool calls
+     (one repeated), three verified findings recorded one per turn, still no report, 643 neurons.
+     The findings were about throughput, not the root cause.
+  - Cost per turn: 41 neurons on turn 1 (≈4.5k prompt tokens), about 60–78 later; finishing
+    turns with only two tools ≈ 40.
+- **Harness changes after calibration** (tested offline, deployed as b528fb51, not yet run on
+  Workers AI): `finishNearLimit` in `WORKERS_AI_RUN` (only `record_finding` and `submit_report`
+  three turns before the limit, only `submit_report` on the last turn, gateway accepts those two
+  tool sets); results of `load_skill`, `update_plan` and `record_finding` are never elided (the
+  playbook used to drop out of context after three long results); the system prompt says several
+  independent tools can be called in one turn.
+- Open question: whether Gemma 4 can reach the right root cause within 12 turns at all. If the next
+  runs still fail, try fewer wasted turns (skill text in the first message instead of a
+  `load_skill` turn, `update_plan` optional for Workers AI), or Mistral Small 3.1 (not configured
+  in `LIVE_MODELS` yet; check its neuron price first).
 - The Claude adapter has never called the live API. No Claude eval results exist; do not publish any.
 - Biome reformats Markdown only if `*.md` is included; it is excluded.
 
 ## Next steps (in order)
 
 1. ~~Deploy~~ Done 2026-11-26. Redeploy after changes with `npm run deploy -w @incidentlens/web`.
-2. **Recorder key** (needs the user's yes in the session): generate a random key, keep it as
-   `INCIDENTLENS_RECORDER_KEY` in the root `.env` (gitignored), and pipe it to
-   `npx wrangler secret put RECORDER_KEY` in `apps/web` without printing it.
-3. **First real run (calibration)**, counted in the 2,000 daily cap (needs the user's yes):
-   `npm run --silent investigate -- --scenario checkout-latency --agent workers-ai --gateway https://incidentlens.doctorwilddoctorwild.workers.dev --record apps/web/src/recordings/checkout-latency.gemma-4.json`
-   (export `INCIDENTLENS_RECORDER_KEY` first). Look at neurons per turn, whether Gemma calls
-   tools correctly and whether it submits an accepted report; adjust `WORKERS_AI_RUN`, the
-   reservations in `wrangler.jsonc`, or the prompt. Keep the recording only if it is a real,
-   unedited run (good or bad). Alternative: a live run on the site, then "Download JSON" and save
-   it as `apps/web/src/recordings/<scenario>.gemma-4.json` (same format).
-4. **Record the other scenarios** over the following days within the cap (about two runs a day
-   while visitors also use live runs). Rebuild and redeploy to publish recordings; the About page
-   scores them automatically.
+2. ~~Recorder key~~ Done 2026-11-26.
+3. **Record on the current harness** (the user approved finishing IncidentLens on 2026-11-26;
+   runs count in the 2,000 daily cap, which resets at 00:00 UTC, so about two recorder runs a day):
+   `export INCIDENTLENS_RECORDER_KEY="$(grep -E '^INCIDENTLENS_RECORDER_KEY=' .env | cut -d= -f2-)"`, then
+   `npm run --silent investigate -- --scenario checkout-latency --agent workers-ai --model gemma-4 --gateway https://incidentlens.doctorwilddoctorwild.workers.dev --record apps/web/src/recordings/checkout-latency.gemma-4.json`.
+   Check `/api/status` first (`available` must be at least the 900 recorder reserve).
+   **Publishing rule:** every recording made on the current harness is published, good or bad,
+   unedited; runs on earlier harness versions stay in `.incidentlens/runs/` and are summarized
+   above. If a harness change follows, the earlier recordings move out and are re-run.
+4. **Record the other scenarios** over the following days within the cap. Rebuild and redeploy to
+   publish recordings; the About page scores them automatically. Then tell the user: embedding
+   the demo (step 5) waits for real recordings.
 5. ~~Push to GitHub~~ Done 2026-11-26. CI (lint, typecheck, tests, build, Chromium e2e on Linux)
    is green since run 45824987583; keep it green. It runs on every push to `main`.
    **Embedding in the portfolio** (done by a separate session): use

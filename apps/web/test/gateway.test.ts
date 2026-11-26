@@ -2,7 +2,9 @@ import {
   type ChatInput,
   type ChatResponse,
   connectInProcess,
+  FINISH_TOOL_NAMES,
   INTERNAL_TOOL_NAMES,
+  LAST_TURN_TOOL_NAMES,
   runInvestigation,
   WorkersAiModelClient,
 } from "@incidentlens/agent";
@@ -13,7 +15,13 @@ import { MemoryTelemetryBackend } from "@incidentlens/telemetry";
 import { describe, expect, it } from "vitest";
 import { type ApiDeps, handleApi, type MeterApi } from "../worker/api.js";
 import { type MeterConfig, MeterStore } from "../worker/meter-store.js";
-import { INVESTIGATION_TOOLS, SYSTEM_PREFIX, validateChatInput } from "../worker/validate.js";
+import {
+  FINISH_TOOLS,
+  INVESTIGATION_TOOLS,
+  LAST_TURN_TOOLS,
+  SYSTEM_PREFIX,
+  validateChatInput,
+} from "../worker/validate.js";
 import { memorySql } from "./sqlite.js";
 
 const gemma = findWorkersAiModel("gemma-4")!;
@@ -23,8 +31,11 @@ const reply = (message: Record<string, unknown>, neurons = 40): ChatResponse => 
   usage: { prompt_tokens: 4000, completion_tokens: 120, neurons },
 });
 
-/** Captures the chat inputs a real investigation sends, answering like a model would. */
-async function realInputs(): Promise<ChatInput[]> {
+/**
+ * Captures the chat inputs a real investigation sends, answering like a model would.
+ * With `finish`, the run closes its investigation tools after the first turn (finishNearLimit).
+ */
+async function realInputs(finish = false): Promise<ChatInput[]> {
   const g = generateScenario("checkout-latency");
   const conn = await connectInProcess({
     backend: new MemoryTelemetryBackend(g.dataset),
@@ -55,17 +66,24 @@ async function realInputs(): Promise<ChatInput[]> {
     tools: conn.tools,
     skills: conn.skills,
     brief: g.brief,
-    budgets: { maxTurns: 3 },
+    budgets: { maxTurns: 3, finishNearLimit: finish },
   });
   await conn.close();
   return inputs;
 }
+
+const toolNamesOf = (input: ChatInput) => input.tools.map((t) => t.function.name).sort();
 
 describe("validateChatInput", () => {
   it("allows exactly the investigation tools the packages define", () => {
     expect([...INVESTIGATION_TOOLS].sort()).toEqual(
       [...TOOLS.map((t) => t.name), ...INTERNAL_TOOL_NAMES].sort(),
     );
+  });
+
+  it("allows exactly the finishing and last-turn tools the packages define", () => {
+    expect([...FINISH_TOOLS].sort()).toEqual([...FINISH_TOOL_NAMES].sort());
+    expect([...LAST_TURN_TOOLS].sort()).toEqual([...LAST_TURN_TOOL_NAMES].sort());
   });
 
   it("accepts every request a real investigation sends", async () => {
@@ -76,6 +94,30 @@ describe("validateChatInput", () => {
       expect(v.ok ? "ok" : v.message).toBe("ok");
     }
     expect(inputs[0]!.messages[0]!.content.startsWith(SYSTEM_PREFIX)).toBe(true);
+  });
+
+  it("accepts the requests of a run that closes its investigation tools", async () => {
+    const inputs = await realInputs(true);
+    const sets = inputs.map((i) => toolNamesOf(i).join());
+    expect(sets).toContain([...FINISH_TOOLS].sort().join());
+    expect(sets.at(-1)).toBe([...LAST_TURN_TOOLS].sort().join());
+    for (const input of inputs) {
+      const v = validateChatInput(input, gemma);
+      expect(v.ok ? "ok" : v.message).toBe("ok");
+    }
+  });
+
+  it("rejects a finishing request with any other tool set", async () => {
+    const inputs = await realInputs(true);
+    const closed = inputs.find((i) => i.tools.length === FINISH_TOOLS.length)!;
+    const [full] = await realInputs();
+    const search = full!.tools.find((t) => t.function.name === "search_logs")!;
+    const withSearch = structuredClone(closed);
+    withSearch.tools.push(structuredClone(search));
+    expect(validateChatInput(withSearch, gemma).ok).toBe(false);
+    const onlyFindings = structuredClone(closed);
+    onlyFindings.tools = onlyFindings.tools.filter((t) => t.function.name === "record_finding");
+    expect(validateChatInput(onlyFindings, gemma).ok).toBe(false);
   });
 
   it("rejects requests that are not IncidentLens investigation turns", async () => {

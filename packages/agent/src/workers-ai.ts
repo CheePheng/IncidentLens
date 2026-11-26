@@ -217,6 +217,17 @@ export interface WorkersAiOptions {
 /** Tool results shorter than this are always sent in full. */
 const ELIDE_MIN_CHARS = 600;
 
+/**
+ * Results the model needs for the whole run (a loaded playbook, its plan, recorded
+ * findings) are never elided. The same list as EVIDENCE_TOOLS in tools.ts, which is
+ * not imported here so that zod stays out of the gateway's bundle.
+ */
+export const NEVER_ELIDED_TOOLS: readonly string[] = [
+  "record_finding",
+  "update_plan",
+  "load_skill",
+];
+
 export const ELIDED_RESULT_NOTE =
   "[Older result omitted to keep the prompt short. Findings recorded from it stay valid; call the tool again if you need this data.]";
 
@@ -434,6 +445,8 @@ export function toChatMessages(
   keepRecentToolResults: number,
 ): ChatMessage[] {
   const out: ChatMessage[] = [{ role: "system", content: request.system }];
+  const toolNames = new Map<string, string>();
+  const kept = new Set<ChatMessage>();
   const pushUser = (text: string) => {
     const last = out.at(-1)!;
     // Keep user/assistant alternation: chat templates may reject two user turns in a row.
@@ -448,6 +461,7 @@ export function toChatMessages(
         .map((b) => (b.type === "text" ? b.text : ""))
         .filter(Boolean)
         .join("\n");
+      for (const b of blocks) if (b.type === "tool_use") toolNames.set(b.id, b.name);
       const calls: ChatToolCall[] = blocks.flatMap((b) =>
         b.type === "tool_use"
           ? [
@@ -470,6 +484,7 @@ export function toChatMessages(
     for (const b of blocks) {
       if (b.type === "tool_result") {
         lastTool = { role: "tool", tool_call_id: b.tool_use_id, content: toolResultText(b) };
+        if (NEVER_ELIDED_TOOLS.includes(toolNames.get(b.tool_use_id) ?? "")) kept.add(lastTool);
         out.push(lastTool);
       } else if (b.type === "text" && b.text.trim()) {
         texts.push(b.text);
@@ -483,7 +498,9 @@ export function toChatMessages(
   }
 
   // Replace all but the most recent long tool results with a stub.
-  const long = out.filter((m) => m.role === "tool" && m.content.length >= ELIDE_MIN_CHARS);
+  const long = out.filter(
+    (m) => m.role === "tool" && m.content.length >= ELIDE_MIN_CHARS && !kept.has(m),
+  );
   for (const m of long.slice(0, Math.max(0, long.length - keepRecentToolResults))) {
     const firstLine = m.content.split("\n", 1)[0] ?? "";
     m.content = firstLine.startsWith("call_id:")

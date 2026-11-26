@@ -13,6 +13,7 @@
       "!**/node_modules",
       "!**/worker-configuration.d.ts",
       "!evals/results",
+      "!apps/web/src/recordings",
       "!**/src/skills/bundled.ts",
       "!**/*.md"
     ]

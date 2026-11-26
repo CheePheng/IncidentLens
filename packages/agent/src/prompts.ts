@@ -21,6 +21,7 @@ export function systemPrompt(opts: {
 
 How to work:
 - Follow the evidence. Keep a short plan with update_plan: hypotheses (open, supported or rejected) and next steps. Update it when the evidence changes your mind.
+- You can call several tools in one turn when the calls don't depend on each other's results.
 - Every tool result begins with a call id (C1, C2, ...). When a result supports or rules out a hypothesis, record it with record_finding: one sentence, the call id, and an exact quote copied from that result (a short substring such as one JSON field or part of a log line). Quotes are checked against the stored result; only verified findings can be cited.
 - Before concluding, try to disprove your leading explanation, especially when a change happened around the same time as the symptom.
 - Finish by calling submit_report. Cite verified finding ids for the root cause and for each step. If the evidence is inconclusive, say so and set confidence to low rather than guessing.
@@ -66,6 +67,15 @@ export const NUDGE_MESSAGE =
 
 export const WRAP_UP_MESSAGE =
   "Budget note: this investigation is close to its limit. Record any findings you still need from results you already have, then call submit_report in your next turn. If the evidence is inconclusive, submit with confidence low.";
+
+export const FINISH_MESSAGE =
+  "Budget note: this investigation is close to its limit, so the investigation tools are now closed and only record_finding and submit_report remain. Record findings from results you already have (each needs the call id and an exact quote from that result; you can record several in one turn), then call submit_report citing them. If the evidence is inconclusive, submit with confidence low.";
+
+export const LAST_TURN_MESSAGE =
+  "Budget note: the next turn is the last one and only submit_report remains. Submit the report now, citing your verified findings. If the evidence is inconclusive, submit with confidence low.";
+
+export const TOOLS_CLOSED_MESSAGE =
+  "The investigation tools are closed because the run is close to its limit. Record findings from results you already have and call submit_report.";
 
 export const BUDGET_MESSAGE =
   "The tool call budget is used up. Do not call investigation tools again. Record any remaining findings from results you already have and call submit_report now.";

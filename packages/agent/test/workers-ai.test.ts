@@ -4,9 +4,13 @@ import {
   type ChatResponse,
   cleanReply,
   ELIDED_RESULT_NOTE,
+  EVIDENCE_TOOLS,
+  FINISH_MESSAGE,
   gatewayRunner,
   isAllowanceError,
+  LAST_TURN_MESSAGE,
   type ModelRequest,
+  NEVER_ELIDED_TOOLS,
   runInvestigation,
   textBlock,
   toolUseBlock,
@@ -141,6 +145,26 @@ describe("conversation conversion", () => {
     expect(tools[2]!.content).toContain("x".repeat(700));
     expect(tools[3]!.content).toContain("x".repeat(700));
     expect(tools[4]!.content).toContain('{"short":true}');
+  });
+
+  it("never elides a loaded playbook, the plan or recorded findings", () => {
+    expect([...NEVER_ELIDED_TOOLS].sort()).toEqual([...EVIDENCE_TOOLS].sort());
+    const client = new WorkersAiModelClient({ runner: async () => ({}), keepRecentToolResults: 1 });
+    const long = (n: number) => `{"data":"${"x".repeat(700)}${n}"}`;
+    const messages: ModelRequest["messages"] = [
+      { role: "user", content: "brief" },
+      { role: "assistant", content: [toolUseBlock("s1", "load_skill", { name: "triage" })] },
+      { role: "user", content: [resultBlock("s1", "C0", `# Playbook ${"y".repeat(700)}`)] },
+    ];
+    for (let i = 1; i <= 3; i++) {
+      messages.push({ role: "assistant", content: [toolUseBlock(`t${i}`, "list_changes", {})] });
+      messages.push({ role: "user", content: [resultBlock(`t${i}`, `C${i}`, long(i))] });
+    }
+    const tools = client.toChatInput(request(messages)).messages.filter((m) => m.role === "tool");
+    expect(tools[0]!.content).toContain("# Playbook");
+    expect(tools[1]!.content).toBe(`call_id: C1\n${ELIDED_RESULT_NOTE}`);
+    expect(tools[2]!.content).toBe(`call_id: C2\n${ELIDED_RESULT_NOTE}`);
+    expect(tools[3]!.content).toContain("x".repeat(700));
   });
 });
 
@@ -407,6 +431,64 @@ describe("a full investigation through the Workers AI adapter", () => {
     expect(res.status).toBe("incomplete");
     const notes = inputs.at(-1)!.messages.filter((m) => m.content.includes(WRAP_UP_MESSAGE)).length;
     expect(notes).toBe(1);
+  });
+
+  it("closes the investigation tools near the limit when finishNearLimit is set", async () => {
+    const tools = stubTools({ list_changes: () => ok({ changes: [] }) });
+    const inputs: ChatInput[] = [];
+    const res = await runInvestigation({
+      model: new WorkersAiModelClient({
+        runner: async (_m, input) => {
+          inputs.push(structuredClone(input));
+          return reply({ tool_calls: [fnCall(`x${inputs.length}`, "list_changes", {})] });
+        },
+      }),
+      tools,
+      brief: BRIEF,
+      budgets: { maxTurns: 5, finishNearLimit: true },
+    });
+    expect(res.status).toBe("incomplete");
+    const names = inputs.map((i) =>
+      i.tools
+        .map((t) => t.function.name)
+        .sort()
+        .join(),
+    );
+    // Three turns before the limit only the finishing tools are left, and on the last turn
+    // only submit_report.
+    expect(names).toHaveLength(5);
+    expect(names[0]).toContain("list_changes");
+    expect(names[1]).toContain("list_changes");
+    expect(names.slice(2)).toEqual([
+      "record_finding,submit_report",
+      "record_finding,submit_report",
+      "submit_report",
+    ]);
+    expect(inputs.at(-1)!.messages.some((m) => m.content.includes(LAST_TURN_MESSAGE))).toBe(true);
+    // Calls to closed tools are refused, not run.
+    expect(res.toolCalls).toHaveLength(2);
+    const notes = inputs.at(-1)!.messages.filter((m) => m.content.includes(FINISH_MESSAGE)).length;
+    expect(notes).toBe(1);
+  });
+
+  it("still records findings and accepts a report after closing the tools", async () => {
+    const { g, conn } = await scenarioConnection("checkout-latency");
+    closers.push(() => conn.close());
+    const runner = scriptedRunner();
+    const res = await runInvestigation({
+      model: new WorkersAiModelClient({ runner }),
+      tools: conn.tools,
+      skills: conn.skills,
+      brief: g.brief,
+      strictTools: false,
+      budgets: { maxTurns: 4, finishNearLimit: true },
+    });
+    expect(res.status).toBe("completed");
+    expect(res.findings[0]!.verified).toBe(true);
+    expect(runner.inputs[1]!.tools.map((t) => t.function.name).sort()).toEqual([
+      "record_finding",
+      "submit_report",
+    ]);
   });
 
   it("stops before a turn once the neuron budget is used", async () => {

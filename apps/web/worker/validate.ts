@@ -33,6 +33,15 @@ export const INVESTIGATION_TOOLS = [
   "submit_report",
 ] as const;
 
+/** The tools a run offers once it closes the investigation tools near a limit (the packages' FINISH_TOOL_NAMES). */
+export const FINISH_TOOLS = ["record_finding", "submit_report"] as const;
+
+/** The only tool on the last turn of such a run (the packages' LAST_TURN_TOOL_NAMES). */
+export const LAST_TURN_TOOLS = ["submit_report"] as const;
+
+const isExactly = (seen: Set<string>, names: readonly string[]) =>
+  seen.size === names.length && names.every((n) => seen.has(n));
+
 export const SYSTEM_PREFIX = "You are IncidentLens, an incident investigator.";
 
 export const LIMITS = {
@@ -135,10 +144,13 @@ export function validateChatInput(raw: unknown, model: WorkersAiModel): Validate
       function: { name: fn.name, description: fn.description, parameters: fn.parameters },
     });
   }
-  // load_skill is only offered when skills exist; every other tool must be present.
-  for (const name of INVESTIGATION_TOOLS) {
-    if (name !== "load_skill" && !seen.has(name))
-      return fail("tools must be the IncidentLens investigation tools");
+  // Either the whole set (load_skill is only offered when skills exist) or, near a run's
+  // limit, exactly the finishing tools, or on its last turn exactly submit_report.
+  if (!isExactly(seen, FINISH_TOOLS) && !isExactly(seen, LAST_TURN_TOOLS)) {
+    for (const name of INVESTIGATION_TOOLS) {
+      if (name !== "load_skill" && !seen.has(name))
+        return fail("tools must be the IncidentLens investigation tools");
+    }
   }
   const toolsChars = JSON.stringify(outTools).length;
   if (toolsChars > LIMITS.maxToolsChars) return fail("tool definitions too large");
