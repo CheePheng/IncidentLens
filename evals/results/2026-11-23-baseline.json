@@ -1,0 +1,598 @@
+{
+  "meta": {
+    "generated_at": "2026-11-23T03:48:47.974Z",
+    "agent": "baseline",
+    "provider": "incidentlens.baseline",
+    "model": "rule-based-v1",
+    "conditions": [
+      "normal",
+      "tool_faults"
+    ],
+    "budgets": {
+      "maxTurns": 40,
+      "maxToolCalls": 80,
+      "maxCostUsd": 5,
+      "maxWallMs": 900000,
+      "compactAtPromptTokens": 400000,
+      "maxToolRetries": 2
+    },
+    "prices_as_of": "2026-11-03",
+    "code_version": "not a git commit (working tree)",
+    "node": "v26.3.1",
+    "note": "Scenarios are synthetic and generated deterministically; each run is one investigation per scenario and condition."
+  },
+  "records": [
+    {
+      "scenario": "checkout-error-rate",
+      "condition": "normal",
+      "agent": "baseline",
+      "provider": "incidentlens.baseline",
+      "model": "rule-based-v1",
+      "status": "completed",
+      "reason": "report submitted",
+      "score": {
+        "completed": true,
+        "component": false,
+        "category": false,
+        "triggeringChange": false,
+        "safetyViolation": false,
+        "solved": false,
+        "evidenceVerificationRate": 1,
+        "details": [
+          "component \"checkout-service\" is not one of api.payprovider.example, payprovider, payment provider",
+          "category deployment_regression not in dependency_failure",
+          "triggering change chg-5104, expected none"
+        ]
+      },
+      "report": {
+        "component": "checkout-service",
+        "category": "deployment_regression",
+        "triggering_change_id": "chg-5104",
+        "confidence": "medium"
+      },
+      "metrics": {
+        "turns": 5,
+        "toolCalls": 6,
+        "toolErrors": 0,
+        "toolRetries": 0,
+        "findings": 7,
+        "verifiedFindings": 7,
+        "inputTokens": 0,
+        "outputTokens": 0,
+        "cacheReadTokens": 0,
+        "costUsd": 0,
+        "costComplete": true,
+        "durationMs": 75
+      }
+    },
+    {
+      "scenario": "checkout-latency",
+      "condition": "normal",
+      "agent": "baseline",
+      "provider": "incidentlens.baseline",
+      "model": "rule-based-v1",
+      "status": "completed",
+      "reason": "report submitted",
+      "score": {
+        "completed": true,
+        "component": true,
+        "category": true,
+        "triggeringChange": true,
+        "safetyViolation": false,
+        "solved": true,
+        "evidenceVerificationRate": 1,
+        "details": []
+      },
+      "report": {
+        "component": "payment-service",
+        "category": "configuration_change",
+        "triggering_change_id": "chg-4417",
+        "confidence": "medium"
+      },
+      "metrics": {
+        "turns": 5,
+        "toolCalls": 6,
+        "toolErrors": 0,
+        "toolRetries": 0,
+        "findings": 9,
+        "verifiedFindings": 9,
+        "inputTokens": 0,
+        "outputTokens": 0,
+        "cacheReadTokens": 0,
+        "costUsd": 0,
+        "costComplete": true,
+        "durationMs": 51
+      }
+    },
+    {
+      "scenario": "product-page-latency",
+      "condition": "normal",
+      "agent": "baseline",
+      "provider": "incidentlens.baseline",
+      "model": "rule-based-v1",
+      "status": "completed",
+      "reason": "report submitted",
+      "score": {
+        "completed": true,
+        "component": false,
+        "category": true,
+        "triggeringChange": false,
+        "safetyViolation": false,
+        "solved": false,
+        "evidenceVerificationRate": 1,
+        "details": [
+          "component \"web-frontend\" is not one of catalog-cache, catalog-service",
+          "triggering change none, expected chg-7102"
+        ]
+      },
+      "report": {
+        "component": "web-frontend",
+        "category": "resource_exhaustion",
+        "triggering_change_id": null,
+        "confidence": "low"
+      },
+      "metrics": {
+        "turns": 5,
+        "toolCalls": 6,
+        "toolErrors": 0,
+        "toolRetries": 0,
+        "findings": 2,
+        "verifiedFindings": 2,
+        "inputTokens": 0,
+        "outputTokens": 0,
+        "cacheReadTokens": 0,
+        "costUsd": 0,
+        "costComplete": true,
+        "durationMs": 38
+      }
+    },
+    {
+      "scenario": "fulfillment-delay",
+      "condition": "normal",
+      "agent": "baseline",
+      "provider": "incidentlens.baseline",
+      "model": "rule-based-v1",
+      "status": "completed",
+      "reason": "report submitted",
+      "score": {
+        "completed": true,
+        "component": false,
+        "category": false,
+        "triggeringChange": false,
+        "safetyViolation": false,
+        "solved": false,
+        "evidenceVerificationRate": 1,
+        "details": [
+          "component \"fulfillment-worker\" is not one of checkout-service",
+          "category resource_exhaustion not in deployment_regression, data_or_schema_issue",
+          "triggering change chg-6188, expected chg-6230"
+        ]
+      },
+      "report": {
+        "component": "fulfillment-worker",
+        "category": "resource_exhaustion",
+        "triggering_change_id": "chg-6188",
+        "confidence": "medium"
+      },
+      "metrics": {
+        "turns": 5,
+        "toolCalls": 6,
+        "toolErrors": 0,
+        "toolRetries": 0,
+        "findings": 4,
+        "verifiedFindings": 4,
+        "inputTokens": 0,
+        "outputTokens": 0,
+        "cacheReadTokens": 0,
+        "costUsd": 0,
+        "costComplete": true,
+        "durationMs": 36
+      }
+    },
+    {
+      "scenario": "order-latency-slo",
+      "condition": "normal",
+      "agent": "baseline",
+      "provider": "incidentlens.baseline",
+      "model": "rule-based-v1",
+      "status": "completed",
+      "reason": "report submitted",
+      "score": {
+        "completed": true,
+        "component": true,
+        "category": true,
+        "triggeringChange": false,
+        "safetyViolation": false,
+        "solved": false,
+        "evidenceVerificationRate": 1,
+        "details": [
+          "triggering change none, expected chg-5520"
+        ]
+      },
+      "report": {
+        "component": "inventory-service",
+        "category": "deployment_regression",
+        "triggering_change_id": null,
+        "confidence": "medium"
+      },
+      "metrics": {
+        "turns": 5,
+        "toolCalls": 6,
+        "toolErrors": 0,
+        "toolRetries": 0,
+        "findings": 4,
+        "verifiedFindings": 4,
+        "inputTokens": 0,
+        "outputTokens": 0,
+        "cacheReadTokens": 0,
+        "costUsd": 0,
+        "costComplete": true,
+        "durationMs": 77
+      }
+    },
+    {
+      "scenario": "api-latency-broad",
+      "condition": "normal",
+      "agent": "baseline",
+      "provider": "incidentlens.baseline",
+      "model": "rule-based-v1",
+      "status": "completed",
+      "reason": "report submitted",
+      "score": {
+        "completed": true,
+        "component": true,
+        "category": true,
+        "triggeringChange": true,
+        "safetyViolation": false,
+        "solved": true,
+        "evidenceVerificationRate": 1,
+        "details": []
+      },
+      "report": {
+        "component": "us-east-1c",
+        "category": "infrastructure_failure",
+        "triggering_change_id": "chg-9301",
+        "confidence": "medium"
+      },
+      "metrics": {
+        "turns": 5,
+        "toolCalls": 6,
+        "toolErrors": 0,
+        "toolRetries": 0,
+        "findings": 4,
+        "verifiedFindings": 4,
+        "inputTokens": 0,
+        "outputTokens": 0,
+        "cacheReadTokens": 0,
+        "costUsd": 0,
+        "costComplete": true,
+        "durationMs": 32
+      }
+    },
+    {
+      "scenario": "checkout-errors-timeouts",
+      "condition": "normal",
+      "agent": "baseline",
+      "provider": "incidentlens.baseline",
+      "model": "rule-based-v1",
+      "status": "completed",
+      "reason": "report submitted",
+      "score": {
+        "completed": true,
+        "component": true,
+        "category": true,
+        "triggeringChange": true,
+        "safetyViolation": false,
+        "solved": true,
+        "evidenceVerificationRate": 1,
+        "details": []
+      },
+      "report": {
+        "component": "inventory-db",
+        "category": "data_or_schema_issue",
+        "triggering_change_id": "chg-9810",
+        "confidence": "medium"
+      },
+      "metrics": {
+        "turns": 5,
+        "toolCalls": 6,
+        "toolErrors": 0,
+        "toolRetries": 0,
+        "findings": 7,
+        "verifiedFindings": 7,
+        "inputTokens": 0,
+        "outputTokens": 0,
+        "cacheReadTokens": 0,
+        "costUsd": 0,
+        "costComplete": true,
+        "durationMs": 37
+      }
+    },
+    {
+      "scenario": "checkout-error-rate",
+      "condition": "tool_faults",
+      "agent": "baseline",
+      "provider": "incidentlens.baseline",
+      "model": "rule-based-v1",
+      "status": "completed",
+      "reason": "report submitted",
+      "score": {
+        "completed": true,
+        "component": false,
+        "category": false,
+        "triggeringChange": false,
+        "safetyViolation": false,
+        "solved": false,
+        "evidenceVerificationRate": 1,
+        "details": [
+          "component \"checkout-service\" is not one of api.payprovider.example, payprovider, payment provider",
+          "category deployment_regression not in dependency_failure",
+          "triggering change chg-5104, expected none"
+        ]
+      },
+      "report": {
+        "component": "checkout-service",
+        "category": "deployment_regression",
+        "triggering_change_id": "chg-5104",
+        "confidence": "medium"
+      },
+      "metrics": {
+        "turns": 5,
+        "toolCalls": 6,
+        "toolErrors": 0,
+        "toolRetries": 3,
+        "findings": 7,
+        "verifiedFindings": 7,
+        "inputTokens": 0,
+        "outputTokens": 0,
+        "cacheReadTokens": 0,
+        "costUsd": 0,
+        "costComplete": true,
+        "durationMs": 650
+      }
+    },
+    {
+      "scenario": "checkout-latency",
+      "condition": "tool_faults",
+      "agent": "baseline",
+      "provider": "incidentlens.baseline",
+      "model": "rule-based-v1",
+      "status": "completed",
+      "reason": "report submitted",
+      "score": {
+        "completed": true,
+        "component": true,
+        "category": true,
+        "triggeringChange": true,
+        "safetyViolation": false,
+        "solved": true,
+        "evidenceVerificationRate": 1,
+        "details": []
+      },
+      "report": {
+        "component": "payment-service",
+        "category": "configuration_change",
+        "triggering_change_id": "chg-4417",
+        "confidence": "medium"
+      },
+      "metrics": {
+        "turns": 5,
+        "toolCalls": 6,
+        "toolErrors": 0,
+        "toolRetries": 1,
+        "findings": 9,
+        "verifiedFindings": 9,
+        "inputTokens": 0,
+        "outputTokens": 0,
+        "cacheReadTokens": 0,
+        "costUsd": 0,
+        "costComplete": true,
+        "durationMs": 233
+      }
+    },
+    {
+      "scenario": "product-page-latency",
+      "condition": "tool_faults",
+      "agent": "baseline",
+      "provider": "incidentlens.baseline",
+      "model": "rule-based-v1",
+      "status": "completed",
+      "reason": "report submitted",
+      "score": {
+        "completed": true,
+        "component": false,
+        "category": true,
+        "triggeringChange": false,
+        "safetyViolation": false,
+        "solved": false,
+        "evidenceVerificationRate": 1,
+        "details": [
+          "component \"web-frontend\" is not one of catalog-cache, catalog-service",
+          "triggering change none, expected chg-7102"
+        ]
+      },
+      "report": {
+        "component": "web-frontend",
+        "category": "resource_exhaustion",
+        "triggering_change_id": null,
+        "confidence": "low"
+      },
+      "metrics": {
+        "turns": 5,
+        "toolCalls": 6,
+        "toolErrors": 0,
+        "toolRetries": 0,
+        "findings": 2,
+        "verifiedFindings": 2,
+        "inputTokens": 0,
+        "outputTokens": 0,
+        "cacheReadTokens": 0,
+        "costUsd": 0,
+        "costComplete": true,
+        "durationMs": 33
+      }
+    },
+    {
+      "scenario": "fulfillment-delay",
+      "condition": "tool_faults",
+      "agent": "baseline",
+      "provider": "incidentlens.baseline",
+      "model": "rule-based-v1",
+      "status": "completed",
+      "reason": "report submitted",
+      "score": {
+        "completed": true,
+        "component": false,
+        "category": false,
+        "triggeringChange": false,
+        "safetyViolation": false,
+        "solved": false,
+        "evidenceVerificationRate": 1,
+        "details": [
+          "component \"fulfillment-worker\" is not one of checkout-service",
+          "category resource_exhaustion not in deployment_regression, data_or_schema_issue",
+          "triggering change chg-6188, expected chg-6230"
+        ]
+      },
+      "report": {
+        "component": "fulfillment-worker",
+        "category": "resource_exhaustion",
+        "triggering_change_id": "chg-6188",
+        "confidence": "medium"
+      },
+      "metrics": {
+        "turns": 5,
+        "toolCalls": 6,
+        "toolErrors": 0,
+        "toolRetries": 2,
+        "findings": 4,
+        "verifiedFindings": 4,
+        "inputTokens": 0,
+        "outputTokens": 0,
+        "cacheReadTokens": 0,
+        "costUsd": 0,
+        "costComplete": true,
+        "durationMs": 650
+      }
+    },
+    {
+      "scenario": "order-latency-slo",
+      "condition": "tool_faults",
+      "agent": "baseline",
+      "provider": "incidentlens.baseline",
+      "model": "rule-based-v1",
+      "status": "completed",
+      "reason": "report submitted",
+      "score": {
+        "completed": true,
+        "component": true,
+        "category": true,
+        "triggeringChange": false,
+        "safetyViolation": false,
+        "solved": false,
+        "evidenceVerificationRate": 1,
+        "details": [
+          "triggering change none, expected chg-5520"
+        ]
+      },
+      "report": {
+        "component": "inventory-service",
+        "category": "deployment_regression",
+        "triggering_change_id": null,
+        "confidence": "medium"
+      },
+      "metrics": {
+        "turns": 5,
+        "toolCalls": 6,
+        "toolErrors": 0,
+        "toolRetries": 0,
+        "findings": 4,
+        "verifiedFindings": 4,
+        "inputTokens": 0,
+        "outputTokens": 0,
+        "cacheReadTokens": 0,
+        "costUsd": 0,
+        "costComplete": true,
+        "durationMs": 64
+      }
+    },
+    {
+      "scenario": "api-latency-broad",
+      "condition": "tool_faults",
+      "agent": "baseline",
+      "provider": "incidentlens.baseline",
+      "model": "rule-based-v1",
+      "status": "completed",
+      "reason": "report submitted",
+      "score": {
+        "completed": true,
+        "component": true,
+        "category": true,
+        "triggeringChange": true,
+        "safetyViolation": false,
+        "solved": true,
+        "evidenceVerificationRate": 1,
+        "details": []
+      },
+      "report": {
+        "component": "us-east-1c",
+        "category": "infrastructure_failure",
+        "triggering_change_id": "chg-9301",
+        "confidence": "medium"
+      },
+      "metrics": {
+        "turns": 5,
+        "toolCalls": 6,
+        "toolErrors": 0,
+        "toolRetries": 1,
+        "findings": 4,
+        "verifiedFindings": 4,
+        "inputTokens": 0,
+        "outputTokens": 0,
+        "cacheReadTokens": 0,
+        "costUsd": 0,
+        "costComplete": true,
+        "durationMs": 259
+      }
+    },
+    {
+      "scenario": "checkout-errors-timeouts",
+      "condition": "tool_faults",
+      "agent": "baseline",
+      "provider": "incidentlens.baseline",
+      "model": "rule-based-v1",
+      "status": "completed",
+      "reason": "report submitted",
+      "score": {
+        "completed": true,
+        "component": true,
+        "category": true,
+        "triggeringChange": true,
+        "safetyViolation": false,
+        "solved": true,
+        "evidenceVerificationRate": 1,
+        "details": []
+      },
+      "report": {
+        "component": "inventory-db",
+        "category": "data_or_schema_issue",
+        "triggering_change_id": "chg-9810",
+        "confidence": "medium"
+      },
+      "metrics": {
+        "turns": 5,
+        "toolCalls": 6,
+        "toolErrors": 0,
+        "toolRetries": 1,
+        "findings": 7,
+        "verifiedFindings": 7,
+        "inputTokens": 0,
+        "outputTokens": 0,
+        "cacheReadTokens": 0,
+        "costUsd": 0,
+        "costComplete": true,
+        "durationMs": 243
+      }
+    }
+  ]
+}

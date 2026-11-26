@@ -1,0 +1,6 @@
+# Keep LF everywhere: generated files (the skills bundle) are compared byte-for-byte in tests.
+* text=auto eol=lf
+*.png binary
+*.jpg binary
+*.ico binary
+*.woff2 binary

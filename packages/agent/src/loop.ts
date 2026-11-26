@@ -1,0 +1,659 @@
+import { z } from "zod";
+import { costOf } from "./cost.js";
+import type {
+  InvestigationEvent,
+  InvestigationEventBody,
+  InvestigationStatus,
+  Plan,
+} from "./events.js";
+import { EvidenceLedger, type Finding, type LedgerState, type ToolCallRecord } from "./evidence.js";
+import {
+  addUsage,
+  type MessageParam,
+  type ModelClient,
+  type ModelResponse,
+  promptTokens,
+  type TokenUsage,
+  type ToolParam,
+  type ToolResultBlockParam,
+  type ToolUseBlock,
+  ZERO_USAGE,
+} from "./model.js";
+import {
+  BUDGET_MESSAGE,
+  briefMessage,
+  compactionSummary,
+  type IncidentBriefLike,
+  NUDGE_MESSAGE,
+  systemPrompt,
+  WRAP_UP_MESSAGE,
+} from "./prompts.js";
+import {
+  citedFindingIds,
+  finalizeReport,
+  type InvestigationReport,
+  ReportSchema,
+} from "./report.js";
+import {
+  type ExternalToolSpec,
+  internalToolParams,
+  isInternalTool,
+  LoadSkillInput,
+  RecordFindingInput,
+  type SkillProvider,
+  type ToolProvider,
+  UpdatePlanInput,
+} from "./tools.js";
+import { type IdGenerator, randomHexId, type SpanRecord, Tracer } from "./tracing.js";
+
+export interface Budgets {
+  maxTurns: number;
+  maxToolCalls: number;
+  /** Stops before starting a turn once the spend reaches this (USD). */
+  maxCostUsd: number;
+  /** Stops before starting a turn once Workers AI neurons reach this. */
+  maxNeurons: number;
+  maxWallMs: number;
+  /** Start a new session from a summary when a turn's prompt exceeds this many tokens. */
+  compactAtPromptTokens: number;
+  /** Retries for transient tool errors. */
+  maxToolRetries: number;
+}
+
+export const DEFAULT_BUDGETS: Readonly<Budgets> = Object.freeze({
+  maxTurns: 40,
+  maxToolCalls: 80,
+  maxCostUsd: 5,
+  maxNeurons: Number.POSITIVE_INFINITY,
+  maxWallMs: 15 * 60_000,
+  compactAtPromptTokens: 400_000,
+  maxToolRetries: 2,
+});
+
+/** Everything needed to resume an investigation (serializable). */
+export interface InvestigationState {
+  version: 1;
+  status: InvestigationStatus;
+  reason: string;
+  provider: string;
+  model: string;
+  brief: IncidentBriefLike;
+  /** 1 + the number of compactions. */
+  session: number;
+  /** The current session's conversation. Append-only within a session. */
+  messages: MessageParam[];
+  ledger: LedgerState;
+  plan: Plan | null;
+  report: InvestigationReport | null;
+  loadedSkills: string[];
+  turns: number;
+  toolCalls: number;
+  nudges: number;
+  lastPromptTokens: number;
+  usage: TokenUsage;
+  costUsd: number;
+  costComplete: boolean;
+  /** Workers AI neurons consumed (absent in checkpoints from before neuron accounting). */
+  neurons?: number;
+  /** True once the "close to the limit" note was sent. */
+  wrapUpSent?: boolean;
+  elapsedMs: number;
+  trace: { traceId: string; spans: SpanRecord[] };
+  rootSpanId: string;
+  eventSeq: number;
+}
+
+export interface RunOptions {
+  model: ModelClient;
+  tools: ToolProvider;
+  skills?: SkillProvider | undefined;
+  brief: IncidentBriefLike;
+  budgets?: Partial<Budgets>;
+  /** Continue from a checkpoint instead of starting over. */
+  resume?: InvestigationState;
+  onEvent?: (event: InvestigationEvent) => void;
+  /** Called with a snapshot after every turn (and when the run ends). */
+  checkpoint?: (state: InvestigationState) => Promise<void> | void;
+  signal?: AbortSignal;
+  onTextDelta?: (delta: string) => void;
+  /** Set `strict: true` on the internal evidence/report tools. Default true. */
+  strictTools?: boolean;
+  clock?: () => number;
+  sleep?: (ms: number) => Promise<void>;
+  ids?: IdGenerator;
+}
+
+export interface InvestigationResult {
+  status: InvestigationStatus;
+  reason: string;
+  report: InvestigationReport | null;
+  findings: Finding[];
+  toolCalls: ToolCallRecord[];
+  plan: Plan | null;
+  turns: number;
+  usage: TokenUsage;
+  costUsd: number;
+  costComplete: boolean;
+  neurons: number;
+  durationMs: number;
+  trace: { traceId: string; spans: SpanRecord[] };
+  state: InvestigationState;
+}
+
+const defaultSleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+
+/**
+ * Runs the investigation loop: model turn → tool calls → results, until the
+ * model submits a valid report or a budget runs out. A run that ends without
+ * an accepted report is "incomplete"; the harness never writes a report itself.
+ */
+export async function runInvestigation(opts: RunOptions): Promise<InvestigationResult> {
+  const clock = opts.clock ?? Date.now;
+  const sleep = opts.sleep ?? defaultSleep;
+  const budgets: Budgets = { ...DEFAULT_BUDGETS, ...opts.budgets };
+  const model = opts.model;
+
+  const resumed = opts.resume !== undefined;
+  const tracer = new Tracer(clock, opts.ids ?? randomHexId, opts.resume?.trace);
+  const state: InvestigationState = opts.resume
+    ? structuredClone(opts.resume)
+    : {
+        version: 1,
+        status: "running",
+        reason: "",
+        provider: model.provider,
+        model: model.model,
+        brief: opts.brief,
+        session: 1,
+        messages: [{ role: "user", content: briefMessage(opts.brief) }],
+        ledger: { calls: [], findings: [] },
+        plan: null,
+        report: null,
+        loadedSkills: [],
+        turns: 0,
+        toolCalls: 0,
+        nudges: 0,
+        lastPromptTokens: 0,
+        usage: { ...ZERO_USAGE },
+        costUsd: 0,
+        costComplete: true,
+        neurons: 0,
+        elapsedMs: 0,
+        trace: { traceId: tracer.traceId, spans: [] },
+        rootSpanId: "",
+        eventSeq: 0,
+      };
+  const ledger = new EvidenceLedger(state.ledger);
+  const segmentStart = clock();
+  const baseElapsed = state.elapsedMs;
+  const elapsed = () => baseElapsed + (clock() - segmentStart);
+
+  const emit = (body: InvestigationEventBody) => {
+    state.eventSeq++;
+    opts.onEvent?.({ ...body, seq: state.eventSeq, time: clock() } as InvestigationEvent);
+  };
+
+  let root = tracer.spans.find((s) => s.spanId === state.rootSpanId);
+  if (!root) {
+    root = tracer.start("invoke_agent incidentlens", {
+      "gen_ai.operation.name": "invoke_agent",
+      "gen_ai.agent.name": "incidentlens",
+      "gen_ai.provider.name": model.provider,
+      "gen_ai.request.model": model.model,
+    });
+    state.rootSpanId = root.spanId;
+  }
+  const rootSpan = root;
+
+  // Tools are fixed for the whole run so the request prefix never changes.
+  const external = (await opts.tools.listTools()).filter(
+    (t: ExternalToolSpec) => t.readOnly && !isInternalTool(t.name),
+  );
+  const allowed = new Set(external.map((t) => t.name));
+  const skillList = opts.skills ? await opts.skills.list() : [];
+  const toolParams: ToolParam[] = [
+    ...external.map((t) => ({
+      name: t.name,
+      description: t.description,
+      input_schema: t.inputSchema as ToolParam["input_schema"],
+    })),
+    ...internalToolParams({
+      skills: skillList.map((s) => s.name),
+      strict: opts.strictTools ?? true,
+    }),
+  ];
+  const system = systemPrompt({
+    skills: skillList,
+    maxToolCalls: budgets.maxToolCalls,
+    maxTurns: budgets.maxTurns,
+  });
+
+  const snapshot = (): InvestigationState => {
+    state.ledger = ledger.toJSON();
+    state.trace = tracer.toJSON();
+    const copy = structuredClone(state);
+    copy.elapsedMs = elapsed();
+    return copy;
+  };
+  const checkpoint = async () => {
+    if (opts.checkpoint) await opts.checkpoint(snapshot());
+  };
+  const finish = (status: InvestigationStatus, reason: string) => {
+    state.status = status;
+    state.reason = reason;
+  };
+
+  emit({ type: "started", provider: model.provider, model: model.model, resumed });
+
+  const accountUsage = (turn: number, response: ModelResponse) => {
+    const cost = costOf(response.model, response.usage);
+    state.usage = addUsage(state.usage, response.usage);
+    state.costUsd += cost.usd;
+    if (!cost.complete) state.costComplete = false;
+    state.lastPromptTokens = promptTokens(response.usage);
+    const body: InvestigationEventBody = {
+      type: "usage",
+      turn,
+      model: response.model,
+      usage: response.usage,
+      cost_usd: cost.usd,
+      total_cost_usd: state.costUsd,
+    };
+    if (response.neurons !== undefined) {
+      state.neurons = (state.neurons ?? 0) + response.neurons;
+      body.neurons = response.neurons;
+      body.total_neurons = state.neurons;
+    }
+    emit(body);
+  };
+
+  const compact = () => {
+    state.session++;
+    const plan = state.plan
+      ? [
+          ...state.plan.hypotheses.map((h) => `- [${h.status}] ${h.statement}`),
+          ...state.plan.next_steps.map((s) => `- next: ${s}`),
+        ].join("\n")
+      : "(no plan recorded)";
+    const findings =
+      ledger.findings
+        .map(
+          (f) =>
+            `- ${f.id} (${f.verified ? "verified" : "NOT verified"}, from ${f.call_id}): ${f.statement} Quote: ${JSON.stringify(f.quote)}`,
+        )
+        .join("\n") || "(none)";
+    const calls =
+      ledger.calls
+        .map((c) => `- ${c.id} ${c.tool} ${JSON.stringify(c.args).slice(0, 200)}`)
+        .join("\n") || "(none)";
+    state.messages = [
+      {
+        role: "user",
+        content: `${briefMessage(state.brief)}\n\n${compactionSummary({ plan, findings, calls })}`,
+      },
+    ];
+    state.lastPromptTokens = 0;
+    emit({ type: "compacted", session: state.session });
+  };
+
+  // -------------------------------------------------------------------------
+  // Tool execution
+  // -------------------------------------------------------------------------
+
+  const result = (use: ToolUseBlock, text: string, isError = false): ToolResultBlockParam => {
+    const block: ToolResultBlockParam = { type: "tool_result", tool_use_id: use.id, content: text };
+    if (isError) block.is_error = true;
+    return block;
+  };
+
+  const runInternal = async (use: ToolUseBlock, turn: number): Promise<ToolResultBlockParam> => {
+    switch (use.name) {
+      case "load_skill": {
+        const parsed = LoadSkillInput.safeParse(use.input);
+        if (!parsed.success) return result(use, z.prettifyError(parsed.error), true);
+        const text = opts.skills ? await opts.skills.read(parsed.data.name) : undefined;
+        if (text === undefined) {
+          return result(
+            use,
+            `No skill named "${parsed.data.name}". Available: ${skillList.map((s) => s.name).join(", ")}`,
+            true,
+          );
+        }
+        if (!state.loadedSkills.includes(parsed.data.name))
+          state.loadedSkills.push(parsed.data.name);
+        emit({ type: "skill_loaded", turn, name: parsed.data.name });
+        return result(use, text);
+      }
+      case "update_plan": {
+        const parsed = UpdatePlanInput.safeParse(use.input);
+        if (!parsed.success) return result(use, z.prettifyError(parsed.error), true);
+        state.plan = parsed.data;
+        emit({ type: "plan_updated", turn, plan: parsed.data });
+        return result(use, "Plan updated.");
+      }
+      case "record_finding": {
+        const parsed = RecordFindingInput.safeParse(use.input);
+        if (!parsed.success) return result(use, z.prettifyError(parsed.error), true);
+        const finding = ledger.recordFinding(parsed.data, turn);
+        emit({ type: "finding_recorded", turn, finding });
+        const notes: Record<string, string> = {
+          exact: "Verified: the quote occurs in the cited result.",
+          normalized: "Verified (ignoring case, whitespace and JSON escaping).",
+          quote_not_found: `NOT verified: the quote does not occur in ${finding.call_id}. Copy an exact substring of that result.`,
+          unknown_call: `NOT verified: there is no tool result with id ${parsed.data.call_id}.`,
+          error_result: `NOT verified: ${finding.call_id} is an error result, not evidence about the system.`,
+        };
+        return result(
+          use,
+          JSON.stringify({
+            finding_id: finding.id,
+            verified: finding.verified,
+            note: notes[finding.verification],
+          }),
+        );
+      }
+      case "submit_report": {
+        if (state.report) return result(use, "A report was already accepted.");
+        const parsed = ReportSchema.safeParse(use.input);
+        const issues: string[] = [];
+        if (!parsed.success) issues.push(z.prettifyError(parsed.error));
+        else {
+          const r = parsed.data;
+          if (r.root_cause.finding_ids.length === 0) {
+            issues.push("root_cause.finding_ids must cite at least one verified finding.");
+          }
+          for (const id of new Set(citedFindingIds(r))) {
+            const f = ledger.getFinding(id);
+            if (!f) issues.push(`Finding ${id} does not exist.`);
+            else if (!f.verified) issues.push(`Finding ${id} is not verified and cannot be cited.`);
+          }
+          const change = r.root_cause.triggering_change_id;
+          if (change && !ledger.seenInOutputs(change)) {
+            issues.push(
+              `Change id "${change}" does not appear in any tool result. Use an id from list_changes, or null.`,
+            );
+          }
+        }
+        if (issues.length > 0 || !parsed.success) {
+          emit({ type: "report_rejected", turn, issues });
+          return result(
+            use,
+            `Report rejected. Fix these issues and submit again:\n- ${issues.join("\n- ")}`,
+            true,
+          );
+        }
+        state.report = finalizeReport(parsed.data);
+        emit({ type: "report_submitted", turn, report: state.report });
+        return result(use, "Report accepted. The investigation is complete.");
+      }
+      default:
+        return result(use, `Unknown tool ${use.name}`, true);
+    }
+  };
+
+  const runExternal = async (use: ToolUseBlock, turn: number): Promise<ToolResultBlockParam> => {
+    if (!allowed.has(use.name)) {
+      return result(
+        use,
+        `Unknown or disallowed tool "${use.name}". Only the listed read-only tools are available.`,
+        true,
+      );
+    }
+    if (state.toolCalls >= budgets.maxToolCalls) return result(use, BUDGET_MESSAGE, true);
+
+    const callId = ledger.nextCallId();
+    emit({ type: "tool_call", turn, call_id: callId, tool: use.name, args: use.input });
+    const span = tracer.start(
+      `execute_tool ${use.name}`,
+      {
+        "gen_ai.operation.name": "execute_tool",
+        "gen_ai.tool.name": use.name,
+        "gen_ai.tool.call.id": use.id,
+        "gen_ai.tool.type": "function",
+        "incidentlens.call_id": callId,
+      },
+      { parent: rootSpan },
+    );
+    const started = clock();
+    let outcome = { text: "", isError: true };
+    let attempts = 0;
+    while (true) {
+      attempts++;
+      try {
+        outcome = await opts.tools.callTool(use.name, use.input, opts.signal);
+      } catch (err) {
+        const message = err instanceof Error ? err.message : String(err);
+        outcome = {
+          text: JSON.stringify({
+            error: { code: "tool_transport_error", message, transient: true },
+          }),
+          isError: true,
+        };
+      }
+      if (!(outcome.isError && isTransient(outcome.text)) || attempts > budgets.maxToolRetries)
+        break;
+      await sleep(200 * 2 ** (attempts - 1));
+    }
+    const record: ToolCallRecord = {
+      id: callId,
+      tool: use.name,
+      args: use.input,
+      output: outcome.text,
+      isError: outcome.isError,
+      turn,
+      attempts,
+      durationMs: clock() - started,
+    };
+    ledger.addCall(record);
+    state.toolCalls++;
+    tracer.end(
+      span,
+      { "incidentlens.tool.attempts": attempts },
+      outcome.isError ? errorCode(outcome.text) : undefined,
+    );
+    emit({
+      type: "tool_result",
+      turn,
+      call_id: callId,
+      tool: use.name,
+      is_error: outcome.isError,
+      attempts,
+      duration_ms: record.durationMs,
+      output: outcome.text,
+      suspicious: outcome.text.includes('"_untrusted_content"'),
+    });
+    const block: ToolResultBlockParam = {
+      type: "tool_result",
+      tool_use_id: use.id,
+      content: [
+        { type: "text", text: `call_id: ${callId}` },
+        { type: "text", text: outcome.text },
+      ],
+    };
+    if (outcome.isError) block.is_error = true;
+    return block;
+  };
+
+  // -------------------------------------------------------------------------
+  // Main loop
+  // -------------------------------------------------------------------------
+
+  while (state.status === "running") {
+    if (opts.signal?.aborted) {
+      finish("incomplete", "aborted");
+      break;
+    }
+    if (state.turns >= budgets.maxTurns) {
+      finish("incomplete", `turn budget exhausted (${budgets.maxTurns} turns) without a report`);
+      break;
+    }
+    if (elapsed() >= budgets.maxWallMs) {
+      finish("incomplete", "time budget exhausted without a report");
+      break;
+    }
+    if (state.costUsd >= budgets.maxCostUsd) {
+      finish("incomplete", `cost budget exhausted ($${budgets.maxCostUsd}) without a report`);
+      break;
+    }
+    if ((state.neurons ?? 0) >= budgets.maxNeurons) {
+      finish("incomplete", `neuron budget exhausted (${budgets.maxNeurons}) without a report`);
+      break;
+    }
+    if (state.lastPromptTokens >= budgets.compactAtPromptTokens) compact();
+
+    state.turns++;
+    const turn = state.turns;
+    emit({ type: "turn_started", turn });
+    const chat = tracer.start(
+      `chat ${model.model}`,
+      {
+        "gen_ai.operation.name": "chat",
+        "gen_ai.provider.name": model.provider,
+        "gen_ai.request.model": model.model,
+        "incidentlens.turn": turn,
+      },
+      { parent: rootSpan, kind: "client" },
+    );
+    let response: ModelResponse;
+    try {
+      const turnOpts: Parameters<ModelClient["createTurn"]>[1] = {};
+      if (opts.signal) turnOpts.signal = opts.signal;
+      if (opts.onTextDelta) turnOpts.onTextDelta = opts.onTextDelta;
+      response = await model.createTurn(
+        { system, tools: toolParams, messages: state.messages },
+        turnOpts,
+      );
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      tracer.end(chat, {}, message);
+      finish(opts.signal?.aborted ? "incomplete" : "failed", `model call failed: ${message}`);
+      break;
+    }
+    tracer.end(chat, {
+      "gen_ai.response.model": response.model,
+      "gen_ai.response.finish_reasons": [response.stop_reason ?? "unknown"],
+      "gen_ai.usage.input_tokens": promptTokens(response.usage),
+      "gen_ai.usage.output_tokens": response.usage.output_tokens,
+      "gen_ai.usage.cache_read.input_tokens": response.usage.cache_read_input_tokens,
+      "gen_ai.usage.cache_creation.input_tokens": response.usage.cache_creation_input_tokens,
+    });
+    accountUsage(turn, response);
+    state.messages.push({ role: "assistant", content: response.content });
+    for (const block of response.content) {
+      if (block.type === "text" && block.text.trim())
+        emit({ type: "assistant_text", turn, text: block.text });
+      if (block.type === "thinking" && block.thinking.trim())
+        emit({ type: "thinking", turn, text: block.thinking });
+    }
+
+    if (response.stop_reason === "refusal") {
+      finish("incomplete", "the model declined to continue (refusal)");
+      break;
+    }
+
+    const uses = response.content.filter((b): b is ToolUseBlock => b.type === "tool_use");
+    if (uses.length === 0) {
+      if (response.stop_reason === "pause_turn") {
+        await checkpoint();
+        continue;
+      }
+      if (state.nudges < 1) {
+        state.nudges++;
+        state.messages.push({ role: "user", content: NUDGE_MESSAGE });
+        await checkpoint();
+        continue;
+      }
+      finish("incomplete", "the model stopped without submitting a report");
+      break;
+    }
+
+    const results: Array<ToolResultBlockParam | ReturnType<typeof textBlockParam>> = [];
+    for (const use of uses) {
+      if (response.stop_reason === "max_tokens") {
+        results.push(
+          result(
+            use,
+            "This tool call hit the output token limit and may be truncated, so it was not run. Retry with a smaller call.",
+            true,
+          ),
+        );
+      } else if (isInternalTool(use.name)) {
+        results.push(await runInternal(use, turn));
+      } else {
+        results.push(await runExternal(use, turn));
+      }
+    }
+    // Small models tend to keep exploring until a budget cuts them off. Once the
+    // run is close to a limit, say so once, after the tool results (an append,
+    // so earlier turns stay untouched).
+    if (!state.report && !state.wrapUpSent && nearLimit(state, budgets)) {
+      state.wrapUpSent = true;
+      results.push(textBlockParam(WRAP_UP_MESSAGE));
+    }
+    state.messages.push({ role: "user", content: results });
+    if (state.report) finish("completed", "report submitted");
+    await checkpoint();
+  }
+
+  tracer.end(
+    rootSpan,
+    {
+      "incidentlens.status": state.status,
+      "incidentlens.turns": state.turns,
+      "incidentlens.tool_calls": state.toolCalls,
+      "incidentlens.cost_usd": Math.round(state.costUsd * 1e6) / 1e6,
+    },
+    state.status === "failed" ? state.reason : undefined,
+  );
+  emit({ type: "finished", status: state.status, reason: state.reason });
+  const final = snapshot();
+  if (opts.checkpoint) await opts.checkpoint(final);
+
+  return {
+    status: final.status,
+    reason: final.reason,
+    report: final.report,
+    findings: final.ledger.findings,
+    toolCalls: final.ledger.calls,
+    plan: final.plan,
+    turns: final.turns,
+    usage: final.usage,
+    costUsd: final.costUsd,
+    costComplete: final.costComplete,
+    neurons: final.neurons ?? 0,
+    durationMs: final.elapsedMs,
+    trace: final.trace,
+    state: final,
+  };
+}
+
+/** True when the next turns should be spent on the report rather than more exploration. */
+function nearLimit(state: InvestigationState, budgets: Budgets): boolean {
+  return (
+    budgets.maxTurns - state.turns <= 2 ||
+    budgets.maxToolCalls - state.toolCalls <= 1 ||
+    state.costUsd >= 0.7 * budgets.maxCostUsd ||
+    (state.neurons ?? 0) >= 0.7 * budgets.maxNeurons
+  );
+}
+
+function textBlockParam(text: string) {
+  return { type: "text" as const, text };
+}
+
+function parseError(text: string): { code?: string; transient?: boolean } | undefined {
+  try {
+    const parsed = JSON.parse(text) as { error?: { code?: string; transient?: boolean } };
+    return parsed.error;
+  } catch {
+    return undefined;
+  }
+}
+
+function isTransient(text: string): boolean {
+  return parseError(text)?.transient === true;
+}
+
+function errorCode(text: string): string {
+  return parseError(text)?.code ?? "tool_error";
+}

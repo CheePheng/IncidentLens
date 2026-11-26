@@ -1,0 +1,35 @@
+{
+  "name": "incidentlens",
+  "private": true,
+  "description": "Open-source AI incident investigation over logs, metrics and distributed traces.",
+  "license": "Apache-2.0",
+  "type": "module",
+  "engines": {
+    "node": ">=22.12"
+  },
+  "workspaces": [
+    "packages/*",
+    "apps/*"
+  ],
+  "scripts": {
+    "typecheck": "npm run typecheck --workspaces --if-present",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "lint": "biome check .",
+    "format": "biome check --write .",
+    "check": "npm run lint && npm run typecheck && npm run test",
+    "investigate": "tsx packages/agent/src/cli/investigate.ts",
+    "eval": "tsx packages/evals/src/cli/eval.ts",
+    "mcp": "tsx packages/mcp-server/src/bin/stdio.ts",
+    "skills:bundle": "tsx packages/mcp-server/src/cli/bundle-skills.ts",
+    "dev": "npm run dev --workspace @incidentlens/web",
+    "build": "npm run build --workspace @incidentlens/web"
+  },
+  "devDependencies": {
+    "@biomejs/biome": "^2.6.8",
+    "@types/node": "^24.0.0",
+    "tsx": "^4.23.15",
+    "typescript": "^7.0.2",
+    "vitest": "^5.1.1"
+  }
+}

@@ -1,0 +1,22 @@
+{
+  "name": "@incidentlens/agent",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "license": "Apache-2.0",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "typecheck": "tsc -p tsconfig.json"
+  },
+  "dependencies": {
+    "@incidentlens/telemetry": "0.1.0",
+    "@incidentlens/scenarios": "0.1.0",
+    "@incidentlens/mcp-server": "0.1.0",
+    "@anthropic-ai/sdk": "^1.12.0",
+    "@modelcontextprotocol/client": "^2.4.0",
+    "zod": "^4.6.7",
+    "yaml": "^2.9.1"
+  }
+}
