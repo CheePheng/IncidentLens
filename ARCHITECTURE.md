@@ -1,20 +1,23 @@
 # IncidentLens architecture
 
-Status: design agreed; partially implemented. See `TASKS.md` for what exists and what is verified.
+Status: implemented except the ClickHouse backend. See `TASKS.md` for what is verified.
 
 ## Overview
 
 ```
-                 ┌──────────────────────── Cloudflare Worker (apps/web) ────────────────────────┐
- Browser ──────► │  React SPA (static assets)   REST API   /mcp (remote MCP, read-only)         │
-                 │                                 │                                             │
-                 │                    InvestigationDO (one per investigation, SQLite)            │
-                 │                      runs the agent loop in alarm() with checkpoints          │
-                 │                      streams events to the UI over SSE                        │
-                 │                    ControlDO (singleton): daily budget + investigation index  │
-                 └──────────────────────────────────────────────────────────────────────────────┘
-                                                   │
-   packages/agent ── ModelSession (Anthropic | rule-based baseline | scripted test model)
+ Browser
+ ├─ React app (static assets)                     recorded runs (static JSON, replayed)
+ └─ Web Worker "engine"
+      scenarios ──► MemoryTelemetryBackend ──► MCP server (tools + skills)
+                                                  ▲ InMemoryTransport
+      agent loop ── MCP client ───────────────────┘
+          │ model calls (Workers AI runs only)
+          ▼
+ Cloudflare Worker (apps/web/worker) — /api/* only
+      validate request ──► Meter Durable Object (SQLite: reservations, daily spend)
+                       ──► Workers AI (Gemma 4 26B)
+
+   packages/agent ── ModelClient (Workers AI | Anthropic | rule-based baseline | scripted test model)
         │  MCP client (in-process InMemoryTransport, or remote servers)
    packages/mcp-server ── read-only telemetry tools + Markdown skills (MCP skills extension)
         │
@@ -146,18 +149,49 @@ the YAML frontmatter), so `*.md` is excluded from biome.
   - Durable Object plan: call `runInvestigation({ resume, checkpoint })`; persist the snapshot in
     SQLite after each turn; on alarm, resume from the last snapshot.
 
-### Cloudflare deployment
+### Hosted demo on Cloudflare (Workers Free plan)
 
-- One Worker: SPA via static assets (`not_found_handling: "single-page-application"`), REST API,
-  `/mcp`.
-- `InvestigationDO` (SQLite-backed): start request stores config and sets an alarm; `alarm()` runs
-  the loop (alarm wall time 15 min, retried up to 6 times with backoff), checkpointing the model
-  session and state after each turn so an evicted object resumes. Events stored in SQLite and
-  streamed via SSE. DO CPU limit 30 s default (configurable to 5 min); LLM waits are I/O.
-- Abuse protection: Workers Rate Limiting binding (`ratelimits`, period 10 or 60 s, per-location
-  and approximate), a singleton DO for a strict daily cost budget, per-investigation caps, optional
-  Turnstile, ability to disable live Claude runs. API key only as a Worker secret.
-- Worker tests: `@cloudflare/vitest-plugin` (replaces `@cloudflare/vitest-pool-workers`).
+The original plan ran the agent loop in a Durable Object per investigation. On the Workers Free
+plan a request gets 10 ms of CPU (the Durable Object docs defer to the same per-invocation limit),
+and generating one scenario takes 30-70 ms, so the CPU-heavy parts cannot run server-side without
+Workers Paid. The implemented design:
+
+- **The browser runs the engine.** A Web Worker generates the scenario, serves the MCP tools over
+  an in-process transport and runs `runInvestigation`. Recorded runs are static JSON
+  (`apps/web/src/recordings/<scenario>.<model>.json`, one lazy chunk each) replayed at reading
+  speed; the baseline runs locally for free.
+- **The Worker is a metered gateway** (`apps/web/worker`), reached only for `/api/*`
+  (`run_worker_first`), about a millisecond of CPU per request:
+  - `POST /api/runs` reserves a neuron allowance for one live run (visitor: 800, recorder: 900)
+    and returns a run id and token. Visitors get one live run per UTC day.
+  - `POST /api/ai/run` validates the request as an IncidentLens investigation turn
+    (`validate.ts`: system prompt prefix, exactly the investigation tool set, bounded sizes, reply
+    length cap), checks a high estimate against the run's reservation, calls Workers AI and records
+    the neurons the response reports (an estimate when a call times out).
+  - `POST /api/runs/<id>/finish` releases the unused reservation; reservations also expire.
+  - `GET /api/status` reports today's allowance.
+- **Meter** — one SQLite-backed Durable Object holds all accounting (`meter-store.ts`, tested on
+  `node:sqlite`). The daily cap (2,000 neurons) covers visitors and recordings; the account's
+  10,000-neuron free allocation is shared with other apps. Visitors are keyed on
+  SHA-256(day key, network), where the network is the IPv4 address or IPv6 /64 and the random day
+  key is deleted after the day, so no address is stored. Burst limits use the Rate Limiting binding.
+- **Recorder runs**: the CLI (`--agent workers-ai --gateway <url>`) authenticates with the
+  `RECORDER_KEY` secret, skips the per-visitor limit but not the daily cap, and writes recordings.
+- **Workers AI specifics** (`packages/agent/src/workers-ai.ts`): OpenAI-style chat format; Gemma
+  4's thinking is turned off with `chat_template_kwargs`; leaked thinking, template tokens and
+  text-form tool calls are stripped; one retry on a timeout or an empty reply. These models have
+  no cached-input discount, so the adapter re-sends only the 3 most recent long tool results in
+  full (older ones become a stub; recorded findings stay verifiable) and tool results are capped
+  at 4,000 characters (`workers-ai-settings.ts`). The fixed part of each turn (system prompt and
+  14 tool definitions) is about 18,000 characters.
+- **Security headers** (`public/_headers`): strict CSP with no inline scripts or styles,
+  `frame-ancestors` limited to the app and the author's site (the demo is embedded there), no
+  `X-Frame-Options`. Invocation logs are off so IP addresses are not kept in Workers Logs.
+- **Not deployed**: a remote `/mcp` endpoint (each tool call would need the scenario generated
+  server-side). The stdio MCP server covers local clients.
+- Local dev keeps the AI binding local (live runs fail locally) unless `INCIDENTLENS_REMOTE_AI=1`.
+- Tests: the gateway logic runs in Node (`apps/web/test`); `npm run e2e -w @incidentlens/web`
+  drives the built app (in workerd via `vite preview`) in Chromium.
 
 ### Evaluation
 

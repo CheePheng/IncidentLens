@@ -1,6 +1,6 @@
 # TASKS
 
-Last updated: 2026-11-26 (steps 1–7 done 2026-11-23; go-ahead for step 8 and hosting, see below).
+Last updated: 2026-11-26 (step 8 built and tested locally; deployment waits for approval in the session, see Next steps).
 
 ## User decisions so far
 
@@ -38,129 +38,72 @@ Last updated: 2026-11-26 (steps 1–7 done 2026-11-23; go-ahead for step 8 and h
 
 ## Status
 
-Nothing is committed yet.
+Committed locally on `main` (not pushed): `9724b41` (steps 1–7 + Workers AI adapter), `5dc2571`
+(web app + gateway), and a docs/CI commit after it.
 
-### Verified (typecheck + tests pass, 2026-11-23, second session)
+### Verified (2026-11-26, third session)
 
-- `packages/telemetry`: model, backend contract, memory backend, analysis, errors, fault injection.
-  Tests: `test/memory-backend.test.ts` (contract semantics on a hand-built fixture),
-  `test/analysis.test.ts` (percentiles, log templates, attribute comparison, trace summary,
-  anomaly detection, fault injection).
-- `packages/scenarios`: engine, topology, the 7-scenario catalog (`src/catalog/*.ts`) and the public
-  API in `src/index.ts`: `listScenarios()`, `getScenario(id)` (public view, no ground truth),
-  `generateScenario(id, { anchor? })` → `{ info, brief, dataset, anchor }`, `getGroundTruth(id)`,
-  `getScenarioDefinition(id)` (internal), `defaultAnchor(id)`. Tests: `test/catalog.test.ts`
-  (determinism, anchor shift, brief consistency, trace well-formedness, no ground-truth leak),
-  `test/signals.test.ts` (per-scenario solvability: key signals present, red herrings clean,
-  anomaly on the alerted service at onset, triggering change shortly before onset).
-- `npm run lint` is clean (biome config migrated to `"preset": "recommended"`).
-- Measured: each scenario generates in 30–70 ms, 31–38k spans, ~32 MB as JSON, ~24 MB heap
-  including backend indexes (largest scenario) — fits a Worker isolate (128 MB).
-
-### Changes made in the second session (beyond the original plan)
-
-- Engine: `error.beforeSteps` (fail before downstream calls, e.g. undecodable message); metric
-  `cap`; metric override keys are attribute-order independent; result type renamed
-  `SimulationResult`.
-- Topology: exported `poolMetrics`, `cacheMetrics`, `postgresMetrics`, `POOLS`, `CPU_BASE`, `pg`,
-  `redis`; Postgres backends now match fixed-size pools (pods × max + 3) so a pool shrink is visible;
-  `postgresql.database.locks` exists for every DB (so its presence does not hint at a scenario).
-- Telemetry contract: `MetricDescriptor` now has `attributeKeys` (data-point) and `resourceKeys`;
-  `requestSeries` supports `groupBy: "operation"`; `ChangeType` gained `"migration"`.
-- `findAnomalies`: per-operation by default, metric series split by data-point attributes, scale-aware
-  spread floor (no more 1e10 scores on zero baselines), score capped at 1000,
-  `relativeChange: null` for zero baselines.
-- `compareAttributes(target, baseline, { limit, ignoreKeys })`; `ERROR_ATTRIBUTE_KEYS` should be
-  ignored when the target cohort is "spans with errors" (otherwise `error.type` trivially wins).
-  Slow cohorts should be defined per operation (e.g. > 1.5× the operation's baseline p95), not per
-  service — per-service thresholds mix operations and hide the zone signal.
-
-### Verified — MCP server, agent, evals (steps 4–7)
-
-- `packages/mcp-server`: 10 read-only tools, server factory, `investigate-incident` prompt, skills
-  (6 skills in `skills/`, bundled into `src/skills/bundled.ts`), stdio bin. Tests:
-  `test/server.test.ts` drives the server through a real MCP `Client` over `InMemoryTransport`
-  (all tools on scenarios, argument errors, transient backend errors, injection flagging, prompt has
-  no ground truth, skills via `SkillsClient`); `test/units.test.ts` (time parsing, bounded output,
-  injection rules, bundle in sync, strict skill load). The stdio bin was also checked by spawning
-  it and calling it with the SDK's `StdioClientTransport` (connects in ~0.4 s, 10 tools, prompt
-  present, logs only on stderr).
-- `packages/agent`: `ModelClient` interface over Anthropic beta message types; Claude adapter
-  (`anthropic.ts`: streaming, adaptive thinking with summarized display, explicit effort default
-  "high", `fallbacks: "default"`, `clear_tool_uses_20250919` excluding evidence tools, prompt caching
-  on system + last tool, eager input streaming, `strict` on the report/finding tools); rule-based
-  baseline (`baseline.ts`); scripted test model; evidence ledger with quote verification; report
-  schema (zod) with approval-gated remediation; internal tools `load_skill`, `update_plan`,
-  `record_finding`, `submit_report`; loop with budgets (turns, tool calls, cost, wall time), transient
-  retry with backoff, one nudge, refusal/max_tokens handling, compaction into a new session,
-  checkpoint/resume; events; GenAI-semconv tracing with OTLP JSON export; in-process MCP connection;
-  CLI `npm run --silent investigate -- --scenario <id> [--agent baseline|claude]` (writes to
-  `.incidentlens/runs/`). Tests: units (ledger, cost, report, OTLP), loop (13 cases incl. resume and
-  compaction), Anthropic adapter against a stubbed `fetch` (request shape + SSE parsing; **not run
-  against the live API**), baseline on all scenarios.
-- `packages/evals`: runner (scenario × condition × agent), deterministic scoring (component by
-  token-sequence match against acceptable names, category, triggering change incl. "none",
-  forbidden components/actions, evidence verification rate), Markdown/JSON results, CLI
-  `npm run --silent eval [-- --agent claude --allow-billed]`.
-- **Real baseline results** (rule-based, offline) in `evals/results/2026-11-23-baseline.{json,md}`:
-  normal 3/7 solved, tool_faults 3/7 solved (8 injected faults absorbed by retries), 100% evidence
-  verified, 0 safety violations. It falls for the checkout deploy and HPA red herrings, misses the
-  cache cascade, and on the canary scenario names the right component and version but no trigger
-  because its onset estimate is noisy.
-- Baseline history (for transparency): after the first smoke run, three defects were fixed — onset
-  taken from the strongest anomaly instead of the earliest (a weak anomaly at the window start hid
-  the real change), root cause citing symptom/log findings when nothing more specific exists (the
-  harness rejected reports with no citations), and attribute ties broken by generality
-  (zone > version > node > pod) instead of alphabetically. No rule was changed after that to
-  improve scores.
-- Eval history: the first `tool_faults` run injected faults per backend query, which made
-  `find_anomalies` (~60 queries) fail almost always; faults are now injected per tool call
-  (`withToolFaults`). That first run's files were replaced.
-- Totals: 155 tests passing (11 files), lint clean, `npm run typecheck` clean for all five
-  workspaces.
+- `npm run lint`, `npm run typecheck` (all workspaces, including the web app's three tsconfigs) and
+  `npm test` (186 tests, 14 files) pass.
+- **Workers AI adapter** (`packages/agent/src/workers-ai.ts`, tests in `test/workers-ai.test.ts`):
+  conversion to the OpenAI-style chat format, alternation fixes, elision of older long tool
+  results, reply cleanup, retries (timeout, empty reply), unique tool-call ids, neuron accounting,
+  the gateway transport, and a full investigation over the real MCP server driven by scripted
+  Workers-AI-shaped replies. **Not yet run against the real Workers AI** (needs the deployed
+  gateway).
+- **Loop additions**: `maxNeurons` budget, neuron totals in state/events/results, a one-time
+  wrap-up note appended after tool results when a run is near a turn, tool-call, cost or neuron
+  limit.
+- **MCP server**: `maxOutputChars` option (Workers AI runs use 4,000).
+- **Gateway** (`apps/web/worker`, tests in `apps/web/test` on `node:sqlite`): meter reservations,
+  per-visitor and daily limits, day rollover, expiry, recorder bypass, request validation (accepts
+  every request a real investigation sends; rejects non-investigation requests), timeouts counted
+  as an estimate, allowance exhaustion (Workers AI error 4006) reported as 503.
+- **Web app**: production build (`npm run build`: Worker 26 KB; main bundle 330 KB / 98 KB gzip;
+  engine worker 620 KB; neither contains the Anthropic SDK), `vite preview` serves the app in
+  workerd with the security headers and the Meter, and `npm run e2e -w @incidentlens/web`
+  (Playwright + Chromium, no AI calls) passes: home, incident with baseline run, known-answer
+  comparison, all telemetry tabs, agent trace, About, at 1280 px and 390 px, no console errors or
+  CSP violations, no horizontal overflow on phones.
+- README, LICENSE (Apache 2.0, official text), CI workflow (`.github/workflows/ci.yml`: lint,
+  typecheck, tests, build, e2e) written. **CI has never run** (nothing pushed).
 
 ### Not verified / open
 
-- The Claude adapter has never called the live API (offline by user decision). Unknowns to check
-  on the first approved run: `strict: true` with nullable fields in the report schema, server-side
-  context editing together with preserved thinking, prompt-cache hit rates, whether effort "high"
-  is the right default, and real cost per investigation.
-- No Claude eval results exist. Do not publish any.
-- Biome reformats Markdown tables only if `*.md` is included; it is now excluded. Scripted edits of
-  TASKS.md should use exact current text (an earlier scripted edit silently missed after a reformat).
-
-### Not started
-
-- `apps/web` is an empty folder (step 8).
+- **Not deployed.** `wrangler deploy` was blocked by Claude Code's permission check in this session
+  (an outward-facing action needs the user's approval in the session itself). Deploy steps below.
+- No Workers AI run has happened yet, so the per-run neuron cost is an estimate (system prompt +
+  tool definitions ≈ 18k characters per turn, ≈ 45 neurons before tool results). The reservations
+  (visitor 800, recorder 900) and `WORKERS_AI_RUN` budgets must be calibrated on the first real run.
+- Gemma 4's behaviour with the full tool set and the `submit_report` schema is unknown; expect to
+  tune prompts or budgets after the first recordings.
+- The Claude adapter has never called the live API. No Claude eval results exist; do not publish any.
+- Biome reformats Markdown only if `*.md` is included; it is excluded.
 
 ## Next steps (in order)
 
-1. ~~`npm run typecheck`; fix errors in telemetry and scenarios.~~ Done.
-2. ~~Scenario catalog + public API.~~ Done.
-3. ~~Tests: memory backend semantics; simulator determinism; per-scenario solvability.~~ Done.
-4. ~~MCP server~~ Done. Original plan: `packages/mcp-server`: server factory (v2 SDK `McpServer.registerTool`, zod v4 schemas,
-   `readOnlyHint` annotations, compact JSON output with truncation flags and untrusted-content
-   flags), skills via the skills extension, stdio bin (`src/bin/stdio.ts`). Test with a real MCP
-   `Client` over `InMemoryTransport.createLinkedPair()`.
-5. ~~Skills~~ Done. Original plan: `skills/<name>/SKILL.md` (frontmatter `name`, `description`): e.g. `triage-incident`,
-   `latency-regression`, `error-spike`, `deployment-regression`, `dependency-failure`,
-   `saturation`. Generate a bundled TS module from them (Workers have no filesystem) with a test that
-   it is in sync; validate with `SkillCatalog.load(..., { strict: true })`.
-6. ~~Agent~~ Done. Original plan: `packages/agent`: `ModelSession` interface; Anthropic adapter (beta namespace, typed params —
-   cannot be tested live while offline, say so); scripted model; rule-based baseline; tool registry
-   - policy; internal tools; evidence verifier; report schema; context manager; tracing; events;
-     `runInvestigation()` with checkpoint/resume; CLI `npm run investigate -- --scenario <id> --agent baseline`.
-7. ~~Evals~~ Done (baseline results only). Original plan: `packages/evals`: runner, scoring, results under `evals/results/` (baseline results can be real;
-   Claude results only after the user approves).
-8. `apps/web`: Worker + Durable Objects + SSE + REST + `/mcp` + rate limits + budget; React UI
-   (incident list, live investigation timeline, evidence/report, telemetry explorer with metric
-   charts, log patterns, trace waterfall, cost/latency stats, ground-truth comparison after a run).
-9. ClickHouse backend + OTLP export of datasets + `deploy/` (docker-compose with ClickHouse and
-   otel-collector-contrib, exporter `create_schema: true`, no TTL) + CI workflow that seeds through
-   the Collector and runs the contract tests.
-10. Docs: README, docs/ (getting started, MCP integration examples for Claude Code / Desktop,
-    writing skills, adding a backend, evals, deployment, security), screenshots via Playwright.
-11. Review passes (code review, security review), then ask the user about deployment/publishing.
+1. **Deploy** (approved in principle on 2026-11-26: free plan, own daily cap; the permission check
+   wants an explicit yes in the session). From the repo root:
+   `npm run deploy -w @incidentlens/web` (runs `vite build && wrangler deploy` in `apps/web`).
+   Expected URL: `https://incidentlens.<account workers.dev subdomain>.workers.dev`. Then check
+   `/api/status`, the headers, and the page inside the portfolio iframe.
+2. **Recorder key**: generate a random key, `npx wrangler secret put RECORDER_KEY` in `apps/web`,
+   and keep the same value as `INCIDENTLENS_RECORDER_KEY` in the root `.env` (gitignored).
+3. **First real run (calibration)**, counted in the 2,000 daily cap:
+   `npm run --silent investigate -- --scenario checkout-latency --agent workers-ai --gateway <url> --record apps/web/src/recordings/checkout-latency.gemma-4.json`
+   (export `INCIDENTLENS_RECORDER_KEY` first). Look at neurons per turn, whether Gemma calls
+   tools correctly and whether it submits an accepted report; adjust `WORKERS_AI_RUN`, the
+   reservations in `wrangler.jsonc`, or the prompt. Keep the recording only if it is a real,
+   unedited run (good or bad).
+4. **Record the other scenarios** over the following days within the cap (about two runs a day
+   while visitors also use live runs). Rebuild and redeploy to publish recordings; the About page
+   scores them automatically.
+5. **Push to GitHub** only after the user confirms (CheePheng/IncidentLens, via the stored Git
+   Credential Manager login with `GCM_INTERACTIVE=never`). Then watch the first CI run.
+6. ClickHouse backend + OTLP export + `deploy/` + CI contract tests (original step 9).
+7. More docs (original step 10): getting started, writing skills, adding a backend, evals,
+   deployment, security; screenshots are in `docs/images` (from the e2e run).
+8. Review passes (code review, security review).
 
 ## Scenario specs (t0 = fault onset; window 45 min before, 15 after; alert ~t0+4..6)
 
@@ -206,3 +149,18 @@ with `restartRolloutMinutes` and `startupLogs`; `logStreams`; metric overrides w
   UInt64 ns, StatusCode, StatusMessage, Events/Links Nested); `otel_logs` (Timestamp, TraceId,
   SpanId, SeverityText, SeverityNumber, ServiceName, Body, ResourceAttributes, LogAttributes,
   EventName, ...); metrics tables keyed by ServiceName, MetricName, Attributes, TimeUnix, Value.
+
+## Research notes (verified 2026-11-26)
+
+- Workers Free plan: 10 ms CPU per HTTP request (some tolerance for occasional overruns), 100,000
+  requests a day, 50 subrequests per request, 128 MB memory, 64 MiB script. Durable Objects on Free:
+  SQLite backend only, 100,000 requests and 13,000 GB-s a day, 5 GB storage; alarms count as
+  requests; the DO docs defer to the Workers per-invocation CPU limit. Over a free limit,
+  operations fail (no charge). The Rate Limiting binding works on this account (another app uses it).
+- Workers AI: 10,000 free neurons a day per account, reset at 00:00 UTC; on Free, calls fail once
+  used (error 4006). Paid rate $0.011 per 1,000 neurons. Gemma 4 26B A4B
+  (`@cf/google/gemma-4-26b-a4b-it`): 9,091 neurons per M input tokens, 27,273 per M output, 256k
+  context, function calling. Mistral Small 3.1 24B: 31,876 / 50,488, 128k context. Neither has a
+  cached-input price. Text generation: 300 requests a minute. Responses report `usage.neurons`.
+- MCP SDK v2 in browsers uses the Cloudflare JSON-schema validator (no `eval`), so the strict CSP
+  works.

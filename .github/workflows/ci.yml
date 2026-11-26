@@ -1,0 +1,57 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    name: Lint, typecheck, test, build, e2e
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+          cache: npm
+
+      - run: npm ci
+
+      - name: Lint
+        run: npm run lint
+
+      - name: Typecheck
+        run: npm run typecheck
+
+      - name: Unit and integration tests
+        run: npm test
+
+      - name: Build the web app and the gateway Worker
+        run: npm run build
+
+      # Runs the built app in workerd (vite preview) and drives it in Chromium.
+      # Only recorded and baseline runs are exercised; no Workers AI calls.
+      - name: End-to-end smoke test
+        run: |
+          npx playwright install --with-deps chromium
+          (cd apps/web && npx vite preview --port 4173 --strictPort > preview.log 2>&1 &)
+          for i in $(seq 1 60); do curl -sf -o /dev/null http://localhost:4173/ && break; sleep 1; done
+          npm run e2e -w @incidentlens/web -- http://localhost:4173
+
+      - name: Upload screenshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: e2e-screenshots
+          path: apps/web/test-results/e2e
+          if-no-files-found: ignore

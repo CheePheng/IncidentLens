@@ -44,6 +44,7 @@ npm run skills:bundle   # after editing skills/**/SKILL.md
 npx tsx packages/mcp-server/src/bin/stdio.ts --scenario <id>   # MCP server over stdio
 npm run --silent investigate -- --scenario <id>   # one investigation, rule-based baseline (offline)
 npm run --silent eval                             # baseline eval -> evals/results/
+npm run build && npm run e2e -w @incidentlens/web  # web build + browser smoke test (needs vite preview running)
 # --agent claude makes billed API calls: ask the user first (see TASKS.md)
 ```
 
