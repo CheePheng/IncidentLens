@@ -1,6 +1,6 @@
 # TASKS
 
-Last updated: 2026-11-26 (step 8 built and tested locally; deployment waits for approval in the session, see Next steps).
+Last updated: 2026-11-26 (step 8 deployed to https://incidentlens.doctorwilddoctorwild.workers.dev; recordings pending, see Next steps).
 
 ## User decisions so far
 
@@ -70,8 +70,14 @@ Committed locally on `main` (not pushed): `9724b41` (steps 1–7 + Workers AI ad
 
 ### Not verified / open
 
-- **Not deployed.** `wrangler deploy` was blocked by Claude Code's permission check in this session
-  (an outward-facing action needs the user's approval in the session itself). Deploy steps below.
+- **Deployed 2026-11-26** (user approved in the session) to
+  https://incidentlens.doctorwilddoctorwild.workers.dev (version 496a2967). Checked: security headers
+  (CSP with `frame-ancestors` for the portfolio, no `X-Frame-Options`), SPA deep links, `/api/status`
+  (the very first call after deploy returned 500 while the new Durable Object was provisioned;
+  every call since is 200), and `npm run e2e -w @incidentlens/web -- <url>` passes against
+  production. No live or recorded Workers AI run has happened yet.
+- **Recorder key not set.** Setting the `RECORDER_KEY` secret was blocked by the permission check
+  (needs the user's explicit yes); `.env` has no key yet.
 - No Workers AI run has happened yet, so the per-run neuron cost is an estimate (system prompt +
   tool definitions ≈ 18k characters per turn, ≈ 45 neurons before tool results). The reservations
   (visitor 800, recorder 900) and `WORKERS_AI_RUN` budgets must be calibrated on the first real run.
@@ -82,19 +88,17 @@ Committed locally on `main` (not pushed): `9724b41` (steps 1–7 + Workers AI ad
 
 ## Next steps (in order)
 
-1. **Deploy** (approved in principle on 2026-11-26: free plan, own daily cap; the permission check
-   wants an explicit yes in the session). From the repo root:
-   `npm run deploy -w @incidentlens/web` (runs `vite build && wrangler deploy` in `apps/web`).
-   Expected URL: `https://incidentlens.<account workers.dev subdomain>.workers.dev`. Then check
-   `/api/status`, the headers, and the page inside the portfolio iframe.
-2. **Recorder key**: generate a random key, `npx wrangler secret put RECORDER_KEY` in `apps/web`,
-   and keep the same value as `INCIDENTLENS_RECORDER_KEY` in the root `.env` (gitignored).
-3. **First real run (calibration)**, counted in the 2,000 daily cap:
-   `npm run --silent investigate -- --scenario checkout-latency --agent workers-ai --gateway <url> --record apps/web/src/recordings/checkout-latency.gemma-4.json`
+1. ~~Deploy~~ Done 2026-11-26. Redeploy after changes with `npm run deploy -w @incidentlens/web`.
+2. **Recorder key** (needs the user's yes in the session): generate a random key, keep it as
+   `INCIDENTLENS_RECORDER_KEY` in the root `.env` (gitignored), and pipe it to
+   `npx wrangler secret put RECORDER_KEY` in `apps/web` without printing it.
+3. **First real run (calibration)**, counted in the 2,000 daily cap (needs the user's yes):
+   `npm run --silent investigate -- --scenario checkout-latency --agent workers-ai --gateway https://incidentlens.doctorwilddoctorwild.workers.dev --record apps/web/src/recordings/checkout-latency.gemma-4.json`
    (export `INCIDENTLENS_RECORDER_KEY` first). Look at neurons per turn, whether Gemma calls
    tools correctly and whether it submits an accepted report; adjust `WORKERS_AI_RUN`, the
    reservations in `wrangler.jsonc`, or the prompt. Keep the recording only if it is a real,
-   unedited run (good or bad).
+   unedited run (good or bad). Alternative: a live run on the site, then "Download JSON" and save
+   it as `apps/web/src/recordings/<scenario>.gemma-4.json` (same format).
 4. **Record the other scenarios** over the following days within the cap (about two runs a day
    while visitors also use live runs). Rebuild and redeploy to publish recordings; the About page
    scores them automatically.
