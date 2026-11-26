@@ -105,7 +105,14 @@ When checking locally, run `npx biome check .` without piping it, so its exit co
 4. **Record the other scenarios** over the following days within the cap (about two runs a day
    while visitors also use live runs). Rebuild and redeploy to publish recordings; the About page
    scores them automatically.
-5. ~~Push to GitHub~~ Done 2026-11-26. Keep CI green; it runs on every push to `main`.
+5. ~~Push to GitHub~~ Done 2026-11-26. CI (lint, typecheck, tests, build, Chromium e2e on Linux)
+   is green since run 45824987583; keep it green. It runs on every push to `main`.
+   **Embedding in the portfolio** (done by a separate session): use
+   `<iframe src="https://incidentlens.doctorwilddoctorwild.workers.dev/" title="IncidentLens: AI incident investigation" loading="lazy">`
+   at full width and a generous height (the app scrolls inside the frame). The CSP
+   `frame-ancestors` already allows https://portfolio.doctorwilddoctorwild.workers.dev, and the app
+   works at 390 px. Deep links such as `/incidents/checkout-latency` also work as `src`. Recordings
+   added later appear without changing the URL.
 6. ClickHouse backend + OTLP export + `deploy/` + CI contract tests (original step 9).
 7. More docs (original step 10): getting started, writing skills, adding a backend, evals,
    deployment, security; screenshots are in `docs/images` (from the e2e run).
