@@ -11,6 +11,7 @@ import {
   LAST_TURN_MESSAGE,
   type ModelRequest,
   NEVER_ELIDED_TOOLS,
+  OVERVIEW_MESSAGE,
   runInvestigation,
   textBlock,
   toolUseBlock,
@@ -454,21 +455,58 @@ describe("a full investigation through the Workers AI adapter", () => {
         .sort()
         .join(),
     );
-    // Three turns before the limit only the finishing tools are left, and on the last turn
+    // Four turns before the limit only the finishing tools are left, and on the last turn
     // only submit_report.
     expect(names).toHaveLength(5);
     expect(names[0]).toContain("list_changes");
-    expect(names[1]).toContain("list_changes");
-    expect(names.slice(2)).toEqual([
+    expect(names.slice(1)).toEqual([
+      "record_finding,submit_report",
       "record_finding,submit_report",
       "record_finding,submit_report",
       "submit_report",
     ]);
-    expect(inputs.at(-1)!.messages.some((m) => m.content.includes(LAST_TURN_MESSAGE))).toBe(true);
-    // Calls to closed tools are refused, not run.
-    expect(res.toolCalls).toHaveLength(2);
-    const notes = inputs.at(-1)!.messages.filter((m) => m.content.includes(FINISH_MESSAGE)).length;
-    expect(notes).toBe(1);
+    const last = inputs.at(-1)!.messages;
+    expect(last.some((m) => m.content.includes(LAST_TURN_MESSAGE))).toBe(true);
+    // The notes say which findings can be cited.
+    expect(last.some((m) => m.content.includes("No finding is verified yet"))).toBe(true);
+    // Calls to tools that weren't offered are refused, not run.
+    expect(res.toolCalls).toHaveLength(1);
+    expect(last.some((m) => m.content.includes("Not available now"))).toBe(true);
+    expect(last.filter((m) => m.content.includes(FINISH_MESSAGE))).toHaveLength(1);
+  });
+
+  it("hands the model an overview it can cite when prefetchOverview is set", async () => {
+    const tools = stubTools({
+      find_anomalies: () => ok({ anomalies: [{ service: "payment-service", direction: "up" }] }),
+      list_changes: () => ok({ changes: [{ id: "chg-1", service: "payment-service" }] }),
+    });
+    const inputs: ChatInput[] = [];
+    const res = await runInvestigation({
+      model: new WorkersAiModelClient({
+        runner: async (_m, input) => {
+          inputs.push(structuredClone(input));
+          return reply({
+            tool_calls: [
+              fnCall("f1", "record_finding", {
+                statement: "A change hit payment-service.",
+                call_id: "C2",
+                quote: '"service":"payment-service","id":"chg-1"',
+              }),
+            ],
+          });
+        },
+      }),
+      tools,
+      brief: BRIEF,
+      budgets: { maxTurns: 1, prefetchOverview: true },
+    });
+    const brief = inputs[0]!.messages.find((m) => m.role === "user")!.content;
+    expect(brief).toContain(OVERVIEW_MESSAGE);
+    expect(brief).toContain("call_id: C1");
+    expect(brief).toContain('"id":"chg-1"');
+    expect(res.toolCalls.map((c) => c.tool)).toEqual(["find_anomalies", "list_changes"]);
+    // The model can cite the overview, here with fields in a different order.
+    expect(res.findings[0]).toMatchObject({ verified: true, verification: "fields" });
   });
 
   it("still records findings and accepts a report after closing the tools", async () => {

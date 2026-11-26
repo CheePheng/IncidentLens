@@ -27,6 +27,7 @@ import {
   type IncidentBriefLike,
   LAST_TURN_MESSAGE,
   NUDGE_MESSAGE,
+  OVERVIEW_MESSAGE,
   systemPrompt,
   TOOLS_CLOSED_MESSAGE,
   WRAP_UP_MESSAGE,
@@ -70,6 +71,12 @@ export interface Budgets {
    * as telemetry. Off by default: changing the tool list mid-run breaks prompt caching.
    */
   finishNearLimit: boolean;
+  /**
+   * Before the first turn, run the two checks every investigation starts with (anomalies by
+   * service, changes in the last hour) and hand their results to the model with citable call
+   * ids. Small models otherwise spend a third of their turns getting there. Off by default.
+   */
+  prefetchOverview: boolean;
 }
 
 export const DEFAULT_BUDGETS: Readonly<Budgets> = Object.freeze({
@@ -81,6 +88,7 @@ export const DEFAULT_BUDGETS: Readonly<Budgets> = Object.freeze({
   compactAtPromptTokens: 400_000,
   maxToolRetries: 2,
   finishNearLimit: false,
+  prefetchOverview: false,
 });
 
 /** Everything needed to resume an investigation (serializable). */
@@ -361,6 +369,8 @@ export async function runInvestigation(opts: RunOptions): Promise<InvestigationR
         const notes: Record<string, string> = {
           exact: "Verified: the quote occurs in the cited result.",
           normalized: "Verified (ignoring case, whitespace and JSON escaping).",
+          fields:
+            "Verified field by field: each JSON field you quoted is in that result, in one object.",
           quote_not_found: `NOT verified: the quote does not occur in ${finding.call_id}. Copy an exact substring of that result.`,
           unknown_call: `NOT verified: there is no tool result with id ${parsed.data.call_id}.`,
           error_result: `NOT verified: ${finding.call_id} is an error result, not evidence about the system.`,
@@ -498,6 +508,34 @@ export async function runInvestigation(opts: RunOptions): Promise<InvestigationR
   };
 
   // -------------------------------------------------------------------------
+  // Overview (prefetchOverview): the first two checks, run by the harness
+  // -------------------------------------------------------------------------
+
+  if (budgets.prefetchOverview && !resumed && ledger.calls.length === 0) {
+    const end = new Date(opts.brief.now).toISOString();
+    const start = new Date(opts.brief.now - 60 * 60_000).toISOString();
+    const checks: [string, Record<string, unknown>][] = [
+      ["find_anomalies", { start, end, group_by: "service" }],
+      ["list_changes", { start, end }],
+    ];
+    const parts: string[] = [];
+    for (const [name, input] of checks) {
+      if (!allowed.has(name)) continue;
+      const use = { type: "tool_use", id: `overview-${name}`, name, input } as ToolUseBlock;
+      const block = await runExternal(use, 0);
+      const text =
+        typeof block.content === "string"
+          ? block.content
+          : (block.content ?? []).map((c) => (c.type === "text" ? c.text : "")).join("\n");
+      parts.push(`${name} ${JSON.stringify(input)}\n${text}`);
+    }
+    const first = state.messages[0];
+    if (parts.length > 0 && first && typeof first.content === "string") {
+      first.content = `${first.content}\n\n${OVERVIEW_MESSAGE}\n\n${parts.join("\n\n")}`;
+    }
+  }
+
+  // -------------------------------------------------------------------------
   // Main loop
   // -------------------------------------------------------------------------
 
@@ -591,6 +629,8 @@ export async function runInvestigation(opts: RunOptions): Promise<InvestigationR
     }
 
     const results: Array<ToolResultBlockParam | ReturnType<typeof textBlockParam>> = [];
+    // Once the tools are closed, only what this turn offered may run (small models call others anyway).
+    const offered = state.toolsClosed ? new Set(toolsFor(turn).map((t) => t.name)) : null;
     for (const use of uses) {
       if (response.stop_reason === "max_tokens") {
         results.push(
@@ -599,6 +639,10 @@ export async function runInvestigation(opts: RunOptions): Promise<InvestigationR
             "This tool call hit the output token limit and may be truncated, so it was not run. Retry with a smaller call.",
             true,
           ),
+        );
+      } else if (offered && !offered.has(use.name)) {
+        results.push(
+          result(use, `Not available now. Only ${[...offered].join(" and ")} can be called.`, true),
         );
       } else if (isInternalTool(use.name)) {
         results.push(await runInternal(use, turn));
@@ -612,10 +656,16 @@ export async function runInvestigation(opts: RunOptions): Promise<InvestigationR
     if (!state.report && !state.wrapUpSent && nearLimit(state, budgets)) {
       state.wrapUpSent = true;
       if (budgets.finishNearLimit) state.toolsClosed = true;
-      results.push(textBlockParam(budgets.finishNearLimit ? FINISH_MESSAGE : WRAP_UP_MESSAGE));
+      results.push(
+        textBlockParam(
+          budgets.finishNearLimit
+            ? `${FINISH_MESSAGE} ${citable(ledger.findings)}`
+            : WRAP_UP_MESSAGE,
+        ),
+      );
     }
     if (state.toolsClosed && !state.report && state.turns === budgets.maxTurns - 1) {
-      results.push(textBlockParam(LAST_TURN_MESSAGE));
+      results.push(textBlockParam(`${LAST_TURN_MESSAGE} ${citable(ledger.findings)}`));
     }
     state.messages.push({ role: "user", content: results });
     if (state.report) finish("completed", "report submitted");
@@ -655,9 +705,18 @@ export async function runInvestigation(opts: RunOptions): Promise<InvestigationR
 }
 
 /** True when the next turns should be spent on the report rather than more exploration. */
+/** The verified findings a report can cite, for the notes near the limit. */
+function citable(findings: readonly Finding[]): string {
+  const ok = findings.filter((f) => f.verified);
+  return ok.length === 0
+    ? "No finding is verified yet; record one with an exact quote before submitting."
+    : `Verified findings you can cite: ${ok.map((f) => `${f.id} (${f.statement})`).join("; ")}.`;
+}
+
 function nearLimit(state: InvestigationState, budgets: Budgets): boolean {
-  // Closing the tools leaves three turns: record findings, submit, fix a rejected report.
-  const turnsLeft = budgets.finishNearLimit ? 3 : 2;
+  // Closing the tools leaves four turns: findings (one a turn, for small models), submit, fix a
+  // rejected report.
+  const turnsLeft = budgets.finishNearLimit ? 4 : 2;
   return (
     budgets.maxTurns - state.turns <= turnsLeft ||
     budgets.maxToolCalls - state.toolCalls <= 1 ||

@@ -1,7 +1,8 @@
 # TASKS
 
-Last updated: 2026-11-26, evening (recorder key set; two calibration runs with Gemma 4, neither
-submitted a report; harness fixed and redeployed as b528fb51; recordings pending, see Next steps).
+Last updated: 2026-11-27, early (four calibration runs without a report, then the overview harness:
+the fifth run, Gemma 4 on `checkout-latency`, found the right root cause and is published; deployed
+as e84ee4dd; the other six scenarios still need recordings, see Next steps).
 
 ## User decisions so far
 
@@ -101,10 +102,27 @@ When checking locally, run `npx biome check .` without piping it, so its exit co
   tool sets); results of `load_skill`, `update_plan` and `record_finding` are never elided (the
   playbook used to drop out of context after three long results); the system prompt says several
   independent tools can be called in one turn.
-- Open question: whether Gemma 4 can reach the right root cause within 12 turns at all. If the next
-  runs still fail, try fewer wasted turns (skill text in the first message instead of a
-  `load_skill` turn, `update_plan` optional for Workers AI), or Mistral Small 3.1 (not configured
-  in `LIVE_MODELS` yet; check its neuron price first).
+- **More calibration, 2026-11-26 18:50–19:00 UTC** (the user approved raising the daily cap to
+  3,800 for that evening only, deployed as b91de7d9 with `--var DAILY_NEURON_CAP:3800`; restored to
+  2,000 by the next normal deploy):
+  3. Harness b528fb51: 12 turns, no report, 738 neurons. Gemma found `chg-4417` but its quote
+     rebuilt the change record without `minutes_before_now`, so it failed the exact-substring
+     check; on the last turn it called `record_finding`, which wasn't offered.
+  4. With field-by-field quotes (ordered at that point), tools that weren't offered refused, the
+     finish four turns before the limit, and the citable findings listed in the notes: 12 turns,
+     5 tool calls, no report, 680 neurons. It spent turns 1–8 on a skill, a plan and near-duplicate
+     anomaly queries, then called closed tools.
+  5. **With the overview** (`prefetchOverview`: the harness runs `find_anomalies` by service and
+     `list_changes` for the last hour before the first turn and adds their results, with call
+     ids, to the first message) and order-free field quotes: **completed in 10 turns, 4 of 4
+     findings verified, root cause payment-service / configuration_change / `chg-4417`, confidence
+     medium, 667 neurons.** Published as `apps/web/src/recordings/checkout-latency.gemma-4.json`
+     (runs 1–4 stay in `.incidentlens/runs/`).
+- **Harness as of e84ee4dd** (all in `WORKERS_AI_RUN`): `finishNearLimit` (finishing tools four
+  turns before a limit, only `submit_report` on the last, other calls refused), `prefetchOverview`,
+  and evidence that also verifies `fields`: a quote made only of JSON fields (two or more) counts
+  when every field occurs verbatim as a direct member of one object of the cited result, in any
+  order (`fieldsInOneObject` in `evidence.ts`, tested against the real run-3 quote).
 - The Claude adapter has never called the live API. No Claude eval results exist; do not publish any.
 - Biome reformats Markdown only if `*.md` is included; it is excluded.
 
@@ -120,9 +138,11 @@ When checking locally, run `npx biome check .` without piping it, so its exit co
    **Publishing rule:** every recording made on the current harness is published, good or bad,
    unedited; runs on earlier harness versions stay in `.incidentlens/runs/` and are summarized
    above. If a harness change follows, the earlier recordings move out and are re-run.
-4. **Record the other scenarios** over the following days within the cap. Rebuild and redeploy to
-   publish recordings; the About page scores them automatically. Then tell the user: embedding
-   the demo (step 5) waits for real recordings.
+   `checkout-latency` is recorded (2026-11-26 18:59 UTC, correct root cause).
+4. **Record the other six scenarios** over the following days within the 2,000 cap (one run
+   ≈ 670 neurons, so about two a day while visitors also run live). Rebuild and redeploy to
+   publish recordings; the About page scores them automatically. Publish every run on the current
+   harness, good or bad.
 5. ~~Push to GitHub~~ Done 2026-11-26. CI (lint, typecheck, tests, build, Chromium e2e on Linux)
    is green since run 45824987583; keep it green. It runs on every push to `main`.
    **Embedding in the portfolio** (done by a separate session): use

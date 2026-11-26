@@ -19,6 +19,8 @@ export interface ToolCallRecord {
 export type Verification =
   | "exact"
   | "normalized"
+  /** JSON fields quoted with some left out: each one verbatim, in order, inside one object. */
+  | "fields"
   | "quote_not_found"
   | "unknown_call"
   | "error_result";
@@ -84,7 +86,8 @@ export class EvidenceLedger {
       statement: input.statement,
       call_id: call?.id ?? input.call_id,
       quote: input.quote,
-      verified: verification === "exact" || verification === "normalized",
+      verified:
+        verification === "exact" || verification === "normalized" || verification === "fields",
       verification,
       turn,
     };
@@ -113,5 +116,50 @@ function verify(call: ToolCallRecord | undefined, quote: string): Verification {
   if (quote.trim().length < MIN_QUOTE_LENGTH) return "quote_not_found";
   if (call.output.includes(quote)) return "exact";
   if (normalizeForQuote(call.output).includes(normalizeForQuote(quote))) return "normalized";
+  if (fieldsInOneObject(call.output, quote)) return "fields";
   return "quote_not_found";
+}
+
+/** One JSON field: "key": then a string, number, boolean or null. */
+const FIELD =
+  /"[^"\\]+"\s*:\s*(?:"(?:[^"\\]|\\.)*"|-?\d+(?:\.\d+)?(?:[eE][-+]?\d+)?|true|false|null)/g;
+
+/**
+ * Small models quote JSON by rebuilding the object from memory: they leave fields out and change
+ * their order. Such a quote still counts when it is nothing but fields, at least two, and every
+ * one occurs character for character as a direct member of one object in the result. A changed
+ * value, a field from another object or any free text fails.
+ */
+export function fieldsInOneObject(output: string, quote: string): boolean {
+  const fields = quote.match(FIELD)?.map((f) => f.replace(/"\s*:\s*/, '":'));
+  if (!fields || fields.length < 2) return false;
+  if (quote.replace(FIELD, "").replace(/[\s,{}[\]]/g, "") !== "") return false;
+  return directMembers(output).some((members) => fields.every((f) => members.includes(f)));
+}
+
+/** For each object in a JSON text, its own members with nested objects and arrays blanked out. */
+function directMembers(json: string): string[] {
+  const out: string[] = [];
+  const stack: { members: string; object: boolean }[] = [];
+  for (let i = 0; i < json.length; i++) {
+    const ch = json[i]!;
+    const top = stack.at(-1);
+    if (ch === '"') {
+      let j = i + 1;
+      for (; j < json.length && json[j] !== '"'; j++) if (json[j] === "\\") j++;
+      if (top) top.members += json.slice(i, j + 1);
+      i = j;
+      continue;
+    }
+    if (ch === "{" || ch === "[") {
+      if (top) top.members += "…";
+      stack.push({ members: "", object: ch === "{" });
+    } else if (ch === "}" || ch === "]") {
+      const done = stack.pop();
+      if (done?.object) out.push(done.members);
+    } else if (top) {
+      top.members += ch;
+    }
+  }
+  return out;
 }

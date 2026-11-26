@@ -49,6 +49,7 @@ export {
   FINISH_MESSAGE,
   type IncidentBriefLike,
   LAST_TURN_MESSAGE,
+  OVERVIEW_MESSAGE,
   parseBrief,
   systemPrompt,
   TOOLS_CLOSED_MESSAGE,

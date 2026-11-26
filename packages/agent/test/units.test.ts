@@ -66,6 +66,57 @@ describe("EvidenceLedger", () => {
     expect(l.findings.map((f) => f.id)).toEqual(["F1", "F2", "F3", "F4"]);
   });
 
+  it("verifies JSON fields quoted with others left out, field by field within one object", () => {
+    // From a real Gemma 4 run: it rebuilt the change record and dropped minutes_before_now.
+    const output = JSON.stringify({
+      changes: [
+        {
+          id: "chg-4402",
+          time: "2026-10-05T16:35:00.000Z",
+          minutes_before_now: 21,
+          service: "web-frontend",
+        },
+        {
+          id: "chg-4417",
+          time: "2026-10-05T16:40:00.000Z",
+          minutes_before_now: 16,
+          service: "payment-service",
+          type: "config_change",
+          summary: "Apply ConfigMap (datasource tuning), rolling restart",
+          attributes: { "k8s.namespace": "shop" },
+        },
+      ],
+    });
+    const l = new EvidenceLedger();
+    l.addCall({
+      id: "C1",
+      tool: "list_changes",
+      args: {},
+      output,
+      isError: false,
+      turn: 1,
+      attempts: 1,
+      durationMs: 1,
+    });
+    const rec = (quote: string) => l.recordFinding({ statement: "s", call_id: "C1", quote }, 1);
+    expect(
+      rec(
+        '"id":"chg-4417","time":"2026-10-05T16:40:00.000Z","service":"payment-service","type":"config_change"',
+      ),
+    ).toMatchObject({ verified: true, verification: "fields" });
+    expect(rec('{"id": "chg-4417", "service": "payment-service"}').verification).toBe("fields");
+    // Any order is fine. A changed value, fields from two objects (siblings, or parent and child),
+    // free text, or a single field that isn't verbatim all fail.
+    expect(rec('"id":"chg-4417","service":"checkout-service"').verified).toBe(false);
+    expect(rec('"id":"chg-4402","service":"payment-service"').verified).toBe(false);
+    expect(rec('"service":"payment-service","id":"chg-4417"').verification).toBe("fields");
+    expect(rec('"id":"chg-4417","k8s.namespace":"shop"').verified).toBe(false);
+    expect(rec('"id":"chg-4417", caused the latency, "service":"payment-service"').verified).toBe(
+      false,
+    );
+    expect(rec('"id":"chg-9999"').verified).toBe(false);
+  });
+
   it("finds text in successful outputs only", () => {
     const l = ledger();
     expect(l.seenInOutputs("chg-1")).toBe(true);

@@ -23,6 +23,8 @@ export const WORKERS_AI_RUN = {
       maxWallMs: 10 * 60_000,
       // On the first real run (2026-11-26) Gemma explored past the wrap-up note until the turn limit.
       finishNearLimit: true,
+      // Four real runs spent a third of their turns finding the anomalies and the changes.
+      prefetchOverview: true,
     };
   },
 };
