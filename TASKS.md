@@ -123,6 +123,29 @@ When checking locally, run `npx biome check .` without piping it, so its exit co
   and evidence that also verifies `fields`: a quote made only of JSON fields (two or more) counts
   when every field occurs verbatim as a direct member of one object of the cited result, in any
   order (`fieldsInOneObject` in `evidence.ts`, tested against the real run-3 quote).
+- **Recordings 2026-11-27 05:21–05:24 UTC** (harness e84ee4dd, the daily recordings the user
+  approved; published unedited, deployed as 7e16d85d, home page change as a8472b31):
+  6. `checkout-error-rate`: completed in 10 turns, 3 of 3 findings verified, 695 neurons. Root
+     cause payment-service / dependency_failure / no change, confidence medium. Category and "no
+     triggering change" right (it set aside the checkout-service deploy that coincides), component
+     one hop short: the planted cause is the provider `api.payprovider.example` that
+     payment-service calls. Not solved.
+  7. `order-latency-slo`: completed in 10 turns, 4 of 4 verified, 621 neurons. Root cause
+     api-gateway / traffic_surge, confidence low. Wrong (planted: inventory-service canary
+     `chg-5520`, N+1 queries). It made 3 tool calls and followed the bug below.
+- **Bug found 2026-11-27: the overview's `find_anomalies` had no baseline.** The overview asked
+  for now−60 min..now, which is all the data a scenario has (coverage starts 45 min before t0, now
+  is t0+15), so the default baseline (the hour before) held no telemetry. Latency and error rate
+  skip empty buckets, so they reported nothing; throughput counted them as zero requests, so every
+  service showed a "surge" (baseline 0, relative_change null, about 60 anomalous buckets, onset at
+  the window start). In run 7 those ten false surges were the whole overview. Run 5 succeeded
+  despite it. The fixed-rules run had a milder form (its default baseline also started before the
+  data). **Fixed on the local branch `fix-anomaly-baseline` (05843f1), not merged or deployed:**
+  the tool clips both windows to the coverage, reports the windows it used and a note when it
+  shortens them, and the overview checks the last 30 minutes. A server test reproduces the bug
+  (fails on the old code with the ten surges). With the fix, the overview's top anomaly is the
+  planted fault's symptom in every scenario (checked offline with `.incidentlens/overview-check.ts`,
+  for example inventory-service p95 14→342 ms at 17:28 in order-latency-slo).
 - The Claude adapter has never called the live API. No Claude eval results exist; do not publish any.
 - Biome reformats Markdown only if `*.md` is included; it is excluded.
 
@@ -138,11 +161,16 @@ When checking locally, run `npx biome check .` without piping it, so its exit co
    **Publishing rule:** every recording made on the current harness is published, good or bad,
    unedited; runs on earlier harness versions stay in `.incidentlens/runs/` and are summarized
    above. If a harness change follows, the earlier recordings move out and are re-run.
-   `checkout-latency` is recorded (2026-11-26 18:59 UTC, correct root cause).
-4. **Record the other six scenarios** over the following days within the 2,000 cap (one run
-   ≈ 670 neurons, so about two a day while visitors also run live). Rebuild and redeploy to
-   publish recordings; the About page scores them automatically. Publish every run on the current
-   harness, good or bad.
+   `checkout-latency` is recorded (2026-11-26 18:59 UTC, correct root cause);
+   `checkout-error-rate` and `order-latency-slo` on 2026-11-27 (both missed, runs 6–7 above).
+4. **Merge the fix, then re-record everything.** Merge `fix-anomaly-baseline` into `main`. It
+   changes the harness, so move the three published recordings to `.incidentlens/runs/` (they
+   are summarized above) and record on the fixed harness: `checkout-latency` first (the home
+   page features it as "Start here"), then the rest, about two a day within the 2,000 cap (one
+   run ≈ 670 neurons). Record `checkout-errors-timeouts` last: the phone smoke test expects it to
+   have no recording, so change `apps/web/scripts/smoke.mjs` when it gets one. Rebuild and
+   redeploy to publish recordings; the About page scores them automatically. Publish every run on
+   the current harness, good or bad.
 5. ~~Push to GitHub~~ Done 2026-11-26. CI (lint, typecheck, tests, build, Chromium e2e on Linux)
    is green since run 45824987583; keep it green. It runs on every push to `main`.
    **Embedding in the portfolio** (done by a separate session): use
