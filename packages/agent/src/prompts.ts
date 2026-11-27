@@ -81,7 +81,7 @@ export const BUDGET_MESSAGE =
   "The tool call budget is used up. Do not call investigation tools again. Record any remaining findings from results you already have and call submit_report now.";
 
 export const OVERVIEW_MESSAGE =
-  "The first two checks are done for you: anomalies by service and the changes in the last hour, below with call ids you can cite. Record findings from them with record_finding (quote one or two JSON fields exactly as they appear), then look deeper only where they point.";
+  "The first two checks are done for you: anomalies by service in the last 30 minutes and the changes in the last hour, below with call ids you can cite. Record findings from them with record_finding (quote one or two JSON fields exactly as they appear), then look deeper only where they point.";
 
 export function compactionSummary(opts: { plan: string; findings: string; calls: string }): string {
   return `The conversation was compacted to save context. Earlier tool results are no longer shown, but recorded findings stay valid and can be cited by id. Re-run a tool if you need to quote something new from it.
