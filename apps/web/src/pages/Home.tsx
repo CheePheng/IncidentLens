@@ -21,10 +21,19 @@ const STEPS: [string, string][] = [
   ],
 ];
 
+/** The guided first run: a recorded incident with a clear story. Falls back to the first recorded one. */
+const FEATURED = "checkout-latency";
+
 export function Home() {
   const scenarios = listScenarios();
-  const recorded = scenarios.filter((s) => recordingsFor(s.id).length > 0);
-  const rest = scenarios.filter((s) => recordingsFor(s.id).length === 0);
+  const recorded = (id: string) => recordingsFor(id).length > 0;
+  const featured =
+    scenarios.find((s) => s.id === FEATURED && recorded(s.id)) ??
+    scenarios.find((s) => recorded(s.id));
+  // Every other incident, those with a recorded run first (sort is stable, so catalog order holds).
+  const rest = scenarios
+    .filter((s) => s !== featured)
+    .sort((a, b) => Number(recorded(b.id)) - Number(recorded(a.id)));
 
   return (
     <div className="space-y-12">
@@ -54,7 +63,7 @@ export function Home() {
         </ol>
       </section>
 
-      {recorded.length > 0 && (
+      {featured && (
         <section aria-labelledby="start">
           <h2 id="start" className="text-xl font-semibold">
             Start here
@@ -62,39 +71,34 @@ export function Home() {
           <p className="mt-1 text-sm text-ink-2">
             A real recorded run of the AI, replayed step by step. It takes about a minute.
           </p>
-          <ul className="mt-3 grid gap-3 sm:grid-cols-2">
-            {recorded.map((s) => (
-              <li key={s.id}>
-                <Link
-                  to={`/incidents/${s.id}`}
-                  className="group block h-full rounded-xl border border-accent/40 bg-accent/10 p-5 no-underline transition-colors hover:border-accent hover:bg-accent/15"
-                >
-                  <div className="flex items-center gap-2">
-                    <SeverityDot severity={s.alert.severity} />
-                    <span className="text-lg font-semibold text-ink">
-                      {plainTitle(s.id, s.title)}
-                    </span>
-                  </div>
-                  <p className="mt-1 text-sm text-ink-2">
-                    {PLAIN[s.id]?.what ?? s.alert.description}
-                  </p>
-                  <span className="mt-4 inline-flex items-center rounded-lg bg-accent px-3 py-1.5 text-sm font-semibold text-white group-hover:bg-accent/85">
-                    Watch the AI investigate
-                  </span>
-                </Link>
-              </li>
-            ))}
-          </ul>
+          <Link
+            to={`/incidents/${featured.id}`}
+            className="group mt-3 block max-w-xl rounded-xl border border-accent/40 bg-accent/10 p-5 no-underline transition-colors hover:border-accent hover:bg-accent/15"
+          >
+            <div className="flex items-center gap-2">
+              <SeverityDot severity={featured.alert.severity} />
+              <span className="text-lg font-semibold text-ink">
+                {plainTitle(featured.id, featured.title)}
+              </span>
+            </div>
+            <p className="mt-1 text-sm text-ink-2">
+              {PLAIN[featured.id]?.what ?? featured.alert.description}
+            </p>
+            <span className="mt-4 inline-flex items-center rounded-lg bg-accent px-3 py-1.5 text-sm font-semibold text-white group-hover:bg-accent/85">
+              Watch the AI investigate
+            </span>
+          </Link>
         </section>
       )}
 
       <section aria-labelledby="incidents">
         <h2 id="incidents" className="text-xl font-semibold">
-          {recorded.length > 0 ? "More incidents" : "Choose an incident"}
+          {featured ? "More incidents" : "Choose an incident"}
         </h2>
         <p className="mt-1 text-sm text-ink-2">
-          Each has a known cause hidden from the AI, and some have red herrings. Without a recording
-          yet, you can run the AI live or see what fixed rules find.
+          Each has a known cause hidden from the AI, and some have red herrings. Recorded ones
+          replay a real run of the AI, right or wrong; for the others, you can run the AI live or
+          see what fixed rules find.
         </p>
         <ul className="mt-3 grid gap-3 sm:grid-cols-2">
           {rest.map((s) => (
@@ -106,9 +110,12 @@ export function Home() {
                 <div className="flex items-center gap-2">
                   <SeverityDot severity={s.alert.severity} />
                   <span className="font-semibold text-ink">{plainTitle(s.id, s.title)}</span>
-                  <Badge tone={DIFFICULTY_TONE[s.difficulty]} className="ml-auto capitalize">
-                    {s.difficulty}
-                  </Badge>
+                  <span className="ml-auto flex shrink-0 gap-1.5">
+                    {recorded(s.id) && <Badge tone="accent">Recorded</Badge>}
+                    <Badge tone={DIFFICULTY_TONE[s.difficulty]} className="capitalize">
+                      {s.difficulty}
+                    </Badge>
+                  </span>
                 </div>
                 <p className="mt-1 text-sm text-ink-2">
                   {PLAIN[s.id]?.what ?? s.alert.description}
