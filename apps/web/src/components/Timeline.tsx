@@ -2,20 +2,16 @@ import type { Finding } from "@incidentlens/agent";
 import { useMemo, useState } from "react";
 import { type DerivedRun, summarizeArgs, type TimelineItem } from "../lib/derive.js";
 import { duration } from "../lib/format.js";
+import { plainStep } from "../lib/plain.js";
 import { Badge, cx, Mono, StatusIcon } from "./ui.js";
 
-const TOOL_LABELS: Record<string, string> = {
-  list_services: "List services",
-  list_metrics: "List metrics",
-  query_metrics: "Query metrics",
-  find_anomalies: "Find anomalies",
-  get_service_dependencies: "Dependencies",
-  search_logs: "Search logs",
-  search_traces: "Search traces",
-  get_trace: "Get trace",
-  compare_attributes: "Compare attributes",
-  list_changes: "List changes",
-};
+function theoryLabel(status: string): string {
+  return status === "supported"
+    ? "backed by evidence"
+    : status === "rejected"
+      ? "ruled out"
+      : "to check";
+}
 
 export function Timeline({ run, live }: { run: DerivedRun; live: boolean }) {
   const findingsByCall = useMemo(() => {
@@ -25,16 +21,18 @@ export function Timeline({ run, live }: { run: DerivedRun; live: boolean }) {
   }, [run.findings]);
 
   if (run.turns.length === 0)
-    return <p className="py-6 text-sm text-ink-3">Waiting for the first turn…</p>;
+    return <p className="py-6 text-sm text-ink-3">Waiting for the first step…</p>;
   return (
     <ol className="space-y-5" aria-label="Investigation steps">
       {run.turns.map((t, i) => (
         <li key={t.turn} className="rise">
-          <div className="mb-2 flex items-center gap-2 text-xs font-medium uppercase tracking-wide text-ink-3">
-            <span>{t.turn === 0 ? "Start" : `Turn ${t.turn}`}</span>
+          <div className="mb-2 flex items-center gap-2 text-sm font-medium text-ink-3">
+            <span>
+              {t.turn === 0 ? "Before it starts: the first two checks" : `Step ${t.turn}`}
+            </span>
             <span className="h-px flex-1 bg-grid" />
             {live && i === run.turns.length - 1 && !run.status && (
-              <span className="normal-case text-accent-ink">working…</span>
+              <span className="text-accent-ink">thinking…</span>
             )}
           </div>
           <div className="space-y-2">
@@ -66,8 +64,8 @@ export function statusLabel(status: string): string {
   return (
     {
       completed: "Report accepted",
-      incomplete: "Ended without a report",
-      failed: "Run failed",
+      incomplete: "Stopped without a report",
+      failed: "The run failed",
       running: "Running",
     }[status] ?? status
   );
@@ -93,15 +91,15 @@ function Item({
       return <ToolItem item={item} findings={findingsByCall.get(item.callId) ?? []} />;
     case "skill":
       return (
-        <p className="flex items-center gap-2 text-sm text-ink-2">
-          <Badge tone="accent">Skill</Badge> Loaded the{" "}
-          <Mono className="text-ink">{item.name}</Mono> playbook
+        <p className="text-sm text-ink-2">
+          Read its playbook for this kind of problem{" "}
+          <Mono className="text-ink-3">({item.name})</Mono>
         </p>
       );
     case "plan":
       return (
         <div className="rounded-lg border hairline px-3 py-2">
-          <div className="mb-1 text-xs font-medium text-ink-3">Plan updated</div>
+          <div className="mb-1 text-xs font-medium text-ink-3">Wrote down its theories</div>
           <ul className="space-y-1 text-sm">
             {item.plan.hypotheses.map((h) => (
               <li key={h.statement} className="flex items-start gap-2">
@@ -115,7 +113,7 @@ function Item({
                   }
                   className="mt-0.5 shrink-0"
                 >
-                  {h.status}
+                  {theoryLabel(h.status)}
                 </Badge>
                 <span className={cx(h.status === "rejected" && "text-ink-3 line-through")}>
                   {h.statement}
@@ -124,7 +122,11 @@ function Item({
             ))}
           </ul>
           {item.plan.next_steps.length > 0 && (
-            <p className="mt-1 text-xs text-ink-2">Next: {item.plan.next_steps.join(" · ")}</p>
+            <ul className="mt-1 list-disc pl-5 text-xs text-ink-2">
+              {item.plan.next_steps.map((s) => (
+                <li key={s}>Next: {s}</li>
+              ))}
+            </ul>
           )}
         </div>
       );
@@ -134,7 +136,7 @@ function Item({
       return (
         <div className="rounded-lg border border-warning/30 bg-warning/5 px-3 py-2 text-sm">
           <div className="flex items-center gap-2 font-medium text-warning">
-            <StatusIcon status="warn" /> The harness rejected the report
+            <StatusIcon status="warn" /> Its report was sent back to be fixed
           </div>
           <ul className="mt-1 list-disc space-y-0.5 pl-6 text-ink-2">
             {item.issues.map((i) => (
@@ -146,7 +148,7 @@ function Item({
     case "report":
       return (
         <p className="flex items-center gap-2 text-sm font-medium text-good-ink">
-          <StatusIcon status="ok" /> Submitted the report
+          <StatusIcon status="ok" /> Wrote its report
         </p>
       );
   }
@@ -154,23 +156,29 @@ function Item({
 
 export function FindingItem({ finding }: { finding: Finding }) {
   return (
-    <div id={`finding-${finding.id}`} className="rounded-lg border hairline px-3 py-2">
+    <div
+      id={`finding-${finding.id}`}
+      className={cx(
+        "rounded-lg border px-3 py-2",
+        finding.verified ? "border-good/30 bg-good/5" : "border-critical/30 bg-critical/5",
+      )}
+    >
       <div className="flex flex-wrap items-center gap-2 text-xs">
-        <Mono className="font-semibold text-ink">{finding.id}</Mono>
+        <span className="font-semibold text-ink">Clue {finding.id}</span>
         {finding.verified ? (
           <Badge tone="good">
-            <StatusIcon status="ok" /> verified
+            <StatusIcon status="ok" /> checked against the data
           </Badge>
         ) : (
           <Badge tone="critical">
-            <StatusIcon status="error" /> not verified
+            <StatusIcon status="error" /> quote not found in the data
           </Badge>
         )}
-        <span className="text-ink-3">quoted from {finding.call_id}</span>
       </div>
       <p className="mt-1 text-sm">{finding.statement}</p>
       <p className="mt-1 break-all rounded bg-page px-2 py-1 font-mono text-xs text-ink-2">
-        “{finding.quote}”
+        <span className="font-sans text-ink-3">Quoted from {finding.call_id}: </span>“
+        {finding.quote}”
       </p>
     </div>
   );
@@ -201,7 +209,7 @@ function ToolItem({
         )}
         <span className="min-w-0 flex-1">
           <span className="flex flex-wrap items-baseline gap-x-2">
-            <span className="text-sm font-medium">{TOOL_LABELS[item.tool] ?? item.tool}</span>
+            <span className="text-sm font-medium">{plainStep(item.tool, item.args)}</span>
             <Mono className="text-ink-3">{item.callId}</Mono>
             {r?.suspicious && <Badge tone="warning">untrusted content flagged</Badge>}
             {r && r.attempts > 1 && <Badge tone="neutral">{r.attempts} attempts</Badge>}
@@ -231,10 +239,12 @@ function ToolItem({
         <div className="border-t hairline px-3 py-2">
           <div className="mb-1 flex flex-wrap items-center gap-2 text-xs text-ink-3">
             <span>
-              MCP tool <Mono className="text-ink-2">{item.tool}</Mono>
+              What the tool <Mono className="text-ink-2">{item.tool}</Mono> returned
             </span>
-            {findings.length > 0 && <span>· evidence: {findings.map((f) => f.id).join(", ")}</span>}
-            {r && <span>· {r.output.length.toLocaleString()} characters</span>}
+            {findings.length > 0 && (
+              <span>Clues from it: {findings.map((f) => f.id).join(", ")}</span>
+            )}
+            {r && <span>{r.output.length.toLocaleString()} characters</span>}
           </div>
           {r ? <JsonBlock text={r.output} /> : <p className="text-sm text-ink-3">Running…</p>}
         </div>

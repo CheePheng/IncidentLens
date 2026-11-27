@@ -1,85 +1,148 @@
 import { listScenarios } from "@incidentlens/scenarios";
 import { Badge, Card, SeverityDot } from "../components/ui.js";
+import { PLAIN, plainTitle } from "../lib/plain.js";
 import { recordingsFor } from "../lib/recordings.js";
 import { Link } from "../lib/router.js";
 
 const DIFFICULTY_TONE = { easy: "good", medium: "neutral", hard: "warning" } as const;
 
+const STEPS: [string, string][] = [
+  [
+    "Something breaks",
+    "An alert fires in a simulated online shop: checkout is slow, orders are stuck, pages fail.",
+  ],
+  [
+    "The AI investigates",
+    "It searches the shop's logs, measurements and recent changes. It can look but not touch, and every clue it writes down must quote the data, which is checked.",
+  ],
+  [
+    "You see if it was right",
+    "It names the cause, shows how it got there, and suggests a fix for a person to approve. Then it's compared with the cause that was planted.",
+  ],
+];
+
 export function Home() {
   const scenarios = listScenarios();
+  const recorded = scenarios.filter((s) => recordingsFor(s.id).length > 0);
+  const rest = scenarios.filter((s) => recordingsFor(s.id).length === 0);
+
   return (
-    <div className="space-y-10">
+    <div className="space-y-12">
       <section className="max-w-3xl pt-4">
-        <p className="text-sm font-medium text-accent-ink">Open source · runs in your browser</p>
-        <h1 className="mt-2 text-3xl font-semibold tracking-tight sm:text-4xl">
-          Watch an AI agent investigate a production incident
+        <h1 className="text-3xl font-semibold tracking-tight text-balance sm:text-[2.6rem] sm:leading-[1.1]">
+          An AI that works out why a website broke
         </h1>
-        <p className="mt-3 text-base leading-relaxed text-ink-2">
-          Pick an alert. The agent queries traces, logs, metrics and recent changes through
-          read-only MCP tools, records evidence as it goes and writes a root cause report. Every
-          finding quotes the tool output it came from, and the quote is checked before the report
-          can cite it.
+        <p className="mt-4 text-lg leading-relaxed text-ink-2">
+          When an online shop slows down or starts failing, an engineer has to dig through logs and
+          graphs to find the cause. IncidentLens is an AI agent that does that detective work, and
+          has to show its evidence for every claim.
         </p>
       </section>
 
-      <section aria-labelledby="incidents">
-        <h2 id="incidents" className="mb-3 text-sm font-medium uppercase tracking-wide text-ink-3">
-          Choose an incident
+      <section aria-labelledby="how">
+        <h2 id="how" className="sr-only">
+          How it works
         </h2>
-        <ul className="grid gap-3 sm:grid-cols-2">
-          {scenarios.map((s) => {
-            const recorded = recordingsFor(s.id).length > 0;
-            return (
+        <ol className="grid gap-3 sm:grid-cols-3">
+          {STEPS.map(([title, body], i) => (
+            <li key={title} className="rounded-xl border hairline bg-surface p-4">
+              <span className="text-2xl font-semibold text-accent-ink tabular">{i + 1}</span>
+              <h3 className="mt-1 font-semibold">{title}</h3>
+              <p className="mt-1 text-sm text-ink-2">{body}</p>
+            </li>
+          ))}
+        </ol>
+      </section>
+
+      {recorded.length > 0 && (
+        <section aria-labelledby="start">
+          <h2 id="start" className="text-xl font-semibold">
+            Start here
+          </h2>
+          <p className="mt-1 text-sm text-ink-2">
+            A real recorded run of the AI, replayed step by step. It takes about a minute.
+          </p>
+          <ul className="mt-3 grid gap-3 sm:grid-cols-2">
+            {recorded.map((s) => (
               <li key={s.id}>
                 <Link
                   to={`/incidents/${s.id}`}
-                  className="group block h-full rounded-xl border hairline bg-surface p-4 no-underline transition-colors hover:border-accent/50 hover:bg-raised/40"
+                  className="group block h-full rounded-xl border border-accent/40 bg-accent/10 p-5 no-underline transition-colors hover:border-accent hover:bg-accent/15"
                 >
                   <div className="flex items-center gap-2">
                     <SeverityDot severity={s.alert.severity} />
-                    <span className="font-mono text-sm font-semibold text-ink">{s.alert.name}</span>
-                    <span className="ml-auto text-xs text-ink-3">{s.alert.service}</span>
-                  </div>
-                  <p className="mt-2 text-sm text-ink-2">{s.alert.description}</p>
-                  <div className="mt-3 flex flex-wrap items-center gap-1.5">
-                    <Badge tone={DIFFICULTY_TONE[s.difficulty]}>{s.difficulty}</Badge>
-                    {recorded && <Badge tone="accent">recorded AI run</Badge>}
-                    <span className="ml-auto text-sm font-medium text-accent-ink group-hover:underline">
-                      Investigate →
+                    <span className="text-lg font-semibold text-ink">
+                      {plainTitle(s.id, s.title)}
                     </span>
                   </div>
+                  <p className="mt-1 text-sm text-ink-2">
+                    {PLAIN[s.id]?.what ?? s.alert.description}
+                  </p>
+                  <span className="mt-4 inline-flex items-center rounded-lg bg-accent px-3 py-1.5 text-sm font-semibold text-white group-hover:bg-accent/85">
+                    Watch the AI investigate
+                  </span>
                 </Link>
               </li>
-            );
-          })}
+            ))}
+          </ul>
+        </section>
+      )}
+
+      <section aria-labelledby="incidents">
+        <h2 id="incidents" className="text-xl font-semibold">
+          {recorded.length > 0 ? "More incidents" : "Choose an incident"}
+        </h2>
+        <p className="mt-1 text-sm text-ink-2">
+          Each has a known cause hidden from the AI, and some have red herrings. Without a recording
+          yet, you can run the AI live or see what fixed rules find.
+        </p>
+        <ul className="mt-3 grid gap-3 sm:grid-cols-2">
+          {rest.map((s) => (
+            <li key={s.id}>
+              <Link
+                to={`/incidents/${s.id}`}
+                className="group block h-full rounded-xl border hairline bg-surface p-4 no-underline transition-colors hover:border-accent/50 hover:bg-raised/40"
+              >
+                <div className="flex items-center gap-2">
+                  <SeverityDot severity={s.alert.severity} />
+                  <span className="font-semibold text-ink">{plainTitle(s.id, s.title)}</span>
+                  <Badge tone={DIFFICULTY_TONE[s.difficulty]} className="ml-auto capitalize">
+                    {s.difficulty}
+                  </Badge>
+                </div>
+                <p className="mt-1 text-sm text-ink-2">
+                  {PLAIN[s.id]?.what ?? s.alert.description}
+                </p>
+                <p className="mt-2 font-mono text-xs text-ink-3">{s.alert.name}</p>
+              </Link>
+            </li>
+          ))}
         </ul>
       </section>
 
       <section aria-labelledby="what" className="grid gap-3 sm:grid-cols-3">
         <h2 id="what" className="sr-only">
-          What you are looking at
+          What's behind it
         </h2>
         <Card className="p-4">
-          <h3 className="text-sm font-semibold">Realistic synthetic telemetry</h3>
+          <h3 className="text-sm font-semibold">A simulated shop with real-looking data</h3>
           <p className="mt-1 text-sm text-ink-2">
-            A seeded simulator of a ten-service shop generates about 35,000 spans per incident, with
-            correlated logs, per-pod metrics, deploys and red herrings. The known answer is never
-            shown to the agent.
+            Ten services produce about 35,000 traced requests per incident, with logs, measurements,
+            deploys and red herrings. The planted cause is never shown to the AI.
           </p>
         </Card>
         <Card className="p-4">
-          <h3 className="text-sm font-semibold">Real tools, real agent</h3>
+          <h3 className="text-sm font-semibold">Real tools, a real model</h3>
           <p className="mt-1 text-sm text-ink-2">
-            The agent calls an MCP server over the telemetry and loads investigation playbooks as
-            MCP skills. Live runs use Gemma 4 on Cloudflare Workers AI; a rule-based baseline shows
-            what the same tools do without AI.
+            The agent uses ten read-only tools through MCP, the standard way AI agents call tools.
+            Runs use Gemma 4, an open model on Cloudflare Workers AI.
           </p>
         </Card>
         <Card className="p-4">
-          <h3 className="text-sm font-semibold">Checked evidence</h3>
+          <h3 className="text-sm font-semibold">Evidence that's checked</h3>
           <p className="mt-1 text-sm text-ink-2">
-            Reports that cite unverified findings or change ids no tool returned are rejected.
-            Telemetry that tries to instruct the agent is flagged as untrusted.{" "}
+            Reports that cite unchecked clues are sent back, and text in the logs that tries to
+            instruct the AI is flagged.{" "}
             <Link to="/about" className="text-accent-ink">
               How it works
             </Link>

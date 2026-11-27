@@ -1,9 +1,9 @@
 import type { Finding, InvestigationReport, InvestigationResult } from "@incidentlens/agent";
 import { scoreRun } from "@incidentlens/evals";
 import { getGroundTruth } from "@incidentlens/scenarios";
-import { useMemo, useState } from "react";
+import { useMemo } from "react";
 import type { DerivedRun } from "../lib/derive.js";
-import { Badge, Button, Card, cx, Mono, StatusIcon } from "./ui.js";
+import { Badge, Card, cx, Mono, StatusIcon } from "./ui.js";
 
 const CATEGORY: Record<string, string> = {
   deployment_regression: "Deployment regression",
@@ -45,7 +45,7 @@ export function ReportView({ report, run }: { report: InvestigationReport; run: 
   return (
     <div className="space-y-4">
       <div>
-        <div className="text-xs font-medium uppercase tracking-wide text-ink-3">Root cause</div>
+        <h2 className="text-base font-semibold text-ink">The cause it found</h2>
         <div className="mt-1 break-words font-mono text-lg font-semibold text-ink">
           {report.root_cause.component}
         </div>
@@ -54,7 +54,13 @@ export function ReportView({ report, run }: { report: InvestigationReport; run: 
             {CATEGORY[report.root_cause.category] ?? report.root_cause.category}
           </Badge>
           <Badge tone="neutral">
-            trigger: <Mono>{report.root_cause.triggering_change_id ?? "none"}</Mono>
+            {report.root_cause.triggering_change_id ? (
+              <>
+                set off by change <Mono>{report.root_cause.triggering_change_id}</Mono>
+              </>
+            ) : (
+              "no single change set it off"
+            )}
           </Badge>
           <Badge
             tone={
@@ -76,7 +82,7 @@ export function ReportView({ report, run }: { report: InvestigationReport; run: 
       </p>
 
       {report.causal_chain.length > 0 && (
-        <Section title="Causal chain">
+        <Section title="How it got there">
           <ol className="list-decimal space-y-1 pl-5 text-sm">
             {report.causal_chain.map((s) => (
               <li key={s.step}>
@@ -89,7 +95,7 @@ export function ReportView({ report, run }: { report: InvestigationReport; run: 
       )}
 
       {report.ruled_out.length > 0 && (
-        <Section title="Ruled out">
+        <Section title="What it ruled out">
           <ul className="space-y-1.5 text-sm">
             {report.ruled_out.map((r) => (
               <li key={r.hypothesis}>
@@ -104,8 +110,8 @@ export function ReportView({ report, run }: { report: InvestigationReport; run: 
 
       {report.remediation.length > 0 && (
         <Section
-          title="Proposed remediation"
-          note="Proposals for a human to approve. The agent cannot change the system."
+          title="The fix it suggests"
+          note="Only a suggestion: a person has to approve it. The AI can't change anything."
         >
           <ul className="space-y-2">
             {report.remediation.map((r) => (
@@ -128,7 +134,7 @@ export function ReportView({ report, run }: { report: InvestigationReport; run: 
       )}
 
       {report.open_questions.length > 0 && (
-        <Section title="Open questions">
+        <Section title="Still open">
           <ul className="list-disc space-y-0.5 pl-5 text-sm text-ink-2">
             {report.open_questions.map((q) => (
               <li key={q}>{q}</li>
@@ -138,9 +144,8 @@ export function ReportView({ report, run }: { report: InvestigationReport; run: 
       )}
 
       <p className="text-xs text-ink-3">
-        {verified} of {run.findings.length} recorded findings were verified against the tool output
-        they quote. The harness rejects reports that cite unverified findings or change ids no tool
-        returned.
+        {verified} of {run.findings.length} clues were checked against the data they quote. A report
+        that leans on an unchecked clue, or names a change the data never showed, is sent back.
       </p>
     </div>
   );
@@ -157,7 +162,7 @@ function Section({
 }) {
   return (
     <section>
-      <h3 className="text-xs font-medium uppercase tracking-wide text-ink-3">{title}</h3>
+      <h3 className="text-sm font-semibold text-ink">{title}</h3>
       {note && <p className="mb-1 text-xs text-ink-3">{note}</p>}
       <div className="mt-1">{children}</div>
     </section>
@@ -175,9 +180,16 @@ function Row({ ok, label, detail }: { ok: boolean; label: string; detail: React.
   );
 }
 
-/** Compares the finished run with the scenario's ground truth, on request. */
-export function KnownAnswer({ scenario, run }: { scenario: string; run: DerivedRun }) {
-  const [open, setOpen] = useState(false);
+/** Compares the finished run with the cause planted in the scenario. */
+export function KnownAnswer({
+  scenario,
+  run,
+  baseline,
+}: {
+  scenario: string;
+  run: DerivedRun;
+  baseline: boolean;
+}) {
   const truth = useMemo(() => getGroundTruth(scenario), [scenario]);
   const score = useMemo(
     () =>
@@ -192,28 +204,32 @@ export function KnownAnswer({ scenario, run }: { scenario: string; run: DerivedR
       ),
     [run, truth],
   );
-  if (!open) {
-    return (
-      <Button onClick={() => setOpen(true)} className="w-full">
-        Compare with the known answer
-      </Button>
-    );
-  }
+  const who = baseline ? "the fixed rules" : "the AI";
+  const verdict = score.solved
+    ? `Yes. ${baseline ? "The fixed rules" : "The AI"} found the cause that was planted.`
+    : score.completed
+      ? `No. ${baseline ? "The fixed rules" : "The AI"} named the wrong cause.`
+      : `There's no report to compare: ${who} stopped without one.`;
   return (
-    <Card className="p-4">
-      <div className="flex items-center justify-between gap-2">
-        <h3 className="text-sm font-semibold">Known answer</h3>
-        <Badge tone={score.solved ? "good" : "warning"}>
-          {score.solved ? "solved" : score.completed ? "not solved" : "no report"}
-        </Badge>
-      </div>
-      <p className="mt-1 text-xs text-ink-3">
-        Part of the scenario definition. The agent never sees it; it is used only for this
-        comparison and the evaluations.
+    <Card
+      className={cx(
+        "p-4",
+        score.solved ? "border-good/40 bg-good/10" : "border-warning/40 bg-warning/5",
+      )}
+    >
+      <h2 className="text-base font-semibold">Was it right?</h2>
+      <p className="mt-1 flex items-start gap-2 font-medium">
+        <StatusIcon status={score.solved ? "ok" : "warn"} />
+        {verdict}
       </p>
       <p className="mt-3 text-sm">
+        <span className="text-ink-2">The planted cause: </span>
         <span className="font-mono font-semibold">{truth.component}</span>
-        <span className="text-ink-2">: {truth.description}</span>
+        <span className="text-ink-2">, {truth.description}</span>
+      </p>
+      <p className="mt-1 text-xs text-ink-3">
+        It's part of the simulation and never shown to the AI; it's used only for this check and the
+        evaluations.
       </p>
       <ul className="mt-3 space-y-1.5 text-sm">
         <Row

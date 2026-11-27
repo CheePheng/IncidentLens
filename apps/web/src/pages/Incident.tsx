@@ -12,7 +12,6 @@ import {
   cx,
   SeverityDot,
   Spinner,
-  Stat,
   StatusIcon,
   Tabs,
 } from "../components/ui.js";
@@ -27,11 +26,13 @@ import {
 } from "../lib/api.js";
 import { deriveRun } from "../lib/derive.js";
 import { compact, dateTimeUtc, duration, int, timeUtc } from "../lib/format.js";
+import { PLAIN, plainTitle } from "../lib/plain.js";
 import { recordingsFor } from "../lib/recordings.js";
 import { useReplay } from "../lib/replay.js";
 import { Link } from "../lib/router.js";
 
-type Mode = "recorded" | "live" | "baseline";
+/** "none": nothing chosen yet (an incident without a recording). */
+type Mode = "recorded" | "live" | "baseline" | "none";
 type Tab = "investigation" | "telemetry" | "trace";
 
 type RunState =
@@ -63,7 +64,7 @@ export function Incident({ id }: { id: string }) {
 function IncidentView({ id }: { id: string }) {
   const info = useMemo(() => getScenario(id), [id]);
   const recordings = useMemo(() => recordingsFor(id), [id]);
-  const [mode, setMode] = useState<Mode>(recordings.length > 0 ? "recorded" : "baseline");
+  const [mode, setMode] = useState<Mode>(recordings.length > 0 ? "recorded" : "none");
   const [tab, setTab] = useState<Tab>("investigation");
   const [prepared, setPrepared] = useState<PreparedScenario | null>(null);
   const [state, setState] = useState<RunState>({ kind: "idle" });
@@ -92,7 +93,7 @@ function IncidentView({ id }: { id: string }) {
         .then((recording) => live && setState({ kind: "replay", recording }))
         .catch((e: Error) => live && setState({ kind: "error", message: e.message }));
     } else if (mode === "baseline") {
-      setState({ kind: "loading", message: "Running the rule-based baseline in your browser…" });
+      setState({ kind: "loading", message: "Running the fixed rules in your browser…" });
       const r = engine.run({ scenario: id, agent: "baseline" }, { onEvent: () => {} });
       r.promise
         .then((out) => live && setState({ kind: "replay", recording: out.recording }))
@@ -115,7 +116,7 @@ function IncidentView({ id }: { id: string }) {
 
   const startLive = useCallback(
     async (model: string) => {
-      setState({ kind: "loading", message: "Reserving neurons for a live run…" });
+      setState({ kind: "loading", message: "Reserving part of today's free AI allowance…" });
       const started = await startLiveRun(model, id);
       if (!started.ok) {
         setState({ kind: "error", message: started.message });
@@ -163,125 +164,116 @@ function IncidentView({ id }: { id: string }) {
 
   const alert = prepared?.alert ?? recording?.brief.alert;
   const replaying = state.kind === "replay" && !replay.done;
+  const baseline = run.provider === "incidentlens.baseline";
+  const showRun = state.kind === "replay" || state.kind === "live";
 
   return (
-    <div className="space-y-5">
+    <div className="space-y-6">
       <Link to="/" className="text-sm text-ink-2 no-underline hover:text-ink">
         ← All incidents
       </Link>
 
-      <header>
-        <div className="flex flex-wrap items-center gap-2">
+      <header className="max-w-3xl">
+        <h1 className="text-2xl font-semibold tracking-tight sm:text-3xl">
+          {plainTitle(id, info.title)}
+        </h1>
+        <p className="mt-2 text-ink-2">{PLAIN[id]?.what ?? info.alert.description}</p>
+        <p className="mt-3 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-ink-3">
           <SeverityDot severity={info.alert.severity} />
-          <h1 className="font-mono text-xl font-semibold">{info.alert.name}</h1>
-          <Badge tone={info.alert.severity === "critical" ? "critical" : "warning"}>
-            {info.alert.severity}
-          </Badge>
-          <span className="text-sm text-ink-2">
-            on <span className="font-mono">{info.alert.service}</span>
-            {alert && <> · fired {timeUtc(alert.firedAt, false)}</>}
+          <span>
+            The alert: <span className="font-mono text-ink-2">{info.alert.name}</span> on{" "}
+            <span className="font-mono">{info.alert.service}</span>
+            {alert && <>, fired {timeUtc(alert.firedAt, false)} UTC</>}.
           </span>
-        </div>
-        <p className="mt-1 max-w-3xl text-sm text-ink-2">{info.alert.description}</p>
+          <span>{info.alert.description}</span>
+        </p>
       </header>
 
-      <ModePicker
+      <Watching
         mode={mode}
         setMode={setMode}
+        state={state}
         hasRecording={recordings.length > 0}
-        recording={state.kind === "replay" && mode === "recorded" ? state.recording : null}
+        baseline={baseline}
+        replay={state.kind === "replay" ? replay : null}
+        onStartLive={startLive}
+        onStop={() => cancelRef.current?.()}
+        running={!finished}
       />
 
-      {mode === "live" && state.kind !== "live" && state.kind !== "loading" && (
-        <LivePanel onStart={startLive} />
-      )}
-
-      {state.kind === "loading" && (
-        <p className="flex items-center gap-2 text-sm text-ink-2">
-          <Spinner /> {state.message}
-        </p>
-      )}
-      {state.kind === "error" && (
-        <p className="flex items-start gap-2 rounded-lg border border-critical/30 bg-critical/5 px-3 py-2 text-sm">
-          <StatusIcon status="error" /> {state.message}
-        </p>
-      )}
-
-      {(state.kind === "replay" || state.kind === "live") && (
+      {showRun && (
         <>
-          <RunBar
-            run={run}
-            live={
-              state.kind === "live"
-                ? { meter: state.meter, cancel: () => cancelRef.current?.() }
-                : null
-            }
-            replay={state.kind === "replay" ? replay : null}
-            recording={recording}
-            label={state.kind === "replay" ? state.recording.agent.label : "Gemma 4 26B (live)"}
-          />
           <Tabs
-            label="Run views"
+            label="Views"
             value={tab}
             onChange={setTab}
             tabs={[
               { id: "investigation", label: "Investigation" },
-              { id: "telemetry", label: "Telemetry" },
-              { id: "trace", label: "Agent trace" },
+              { id: "telemetry", label: "The data it searched" },
+              { id: "trace", label: "Behind the scenes" },
             ]}
           />
           {tab === "investigation" && (
-            <div className="grid gap-5 lg:grid-cols-[minmax(0,1fr)_380px]">
+            <div className="grid gap-6 lg:grid-cols-[minmax(0,1fr)_400px]">
               <div className="min-w-0">
                 {run.report && (
-                  <a href="#report" className="mb-3 inline-block text-sm text-accent-ink lg:hidden">
-                    Jump to the report ↓
+                  <a href="#answer" className="mb-3 inline-block text-sm text-accent-ink lg:hidden">
+                    Jump to the answer ↓
                   </a>
                 )}
                 <Timeline run={run} live={state.kind === "live" || replaying} />
               </div>
-              <aside id="report" className="space-y-3 lg:sticky lg:top-20 lg:self-start">
+              <aside id="answer" className="space-y-3 lg:sticky lg:top-20 lg:self-start">
+                {finished && <KnownAnswer scenario={id} run={run} baseline={baseline} />}
                 <Card className="p-4">
                   {run.report ? (
                     <ReportView report={run.report} run={run} />
                   ) : (
                     <div className="text-sm text-ink-2">
-                      <div className="text-xs font-medium uppercase tracking-wide text-ink-3">
-                        Report
-                      </div>
+                      <h2 className="text-base font-semibold text-ink">
+                        {baseline ? "What the fixed rules concluded" : "The AI's answer"}
+                      </h2>
                       <p className="mt-1">
                         {finished
                           ? `${statusLabel(run.status!)}: ${run.reason}`
-                          : "The report appears here once the agent submits it and the harness accepts it."}
+                          : "It appears here once the investigation submits a report and the report passes the checks."}
                       </p>
                       {run.plan && (
-                        <ul className="mt-3 space-y-1">
-                          {run.plan.hypotheses.map((h) => (
-                            <li key={h.statement} className="flex items-start gap-2">
-                              <Badge
-                                tone={
-                                  h.status === "supported"
-                                    ? "good"
-                                    : h.status === "rejected"
-                                      ? "neutral"
-                                      : "accent"
-                                }
-                              >
-                                {h.status}
-                              </Badge>
-                              <span
-                                className={cx(h.status === "rejected" && "text-ink-3 line-through")}
-                              >
-                                {h.statement}
-                              </span>
-                            </li>
-                          ))}
-                        </ul>
+                        <>
+                          <h3 className="mt-3 text-sm font-semibold text-ink">
+                            Its theories so far
+                          </h3>
+                          <ul className="mt-1 space-y-1">
+                            {run.plan.hypotheses.map((h) => (
+                              <li key={h.statement} className="flex items-start gap-2">
+                                <Badge
+                                  tone={
+                                    h.status === "supported"
+                                      ? "good"
+                                      : h.status === "rejected"
+                                        ? "neutral"
+                                        : "accent"
+                                  }
+                                  className="mt-0.5 shrink-0"
+                                >
+                                  {theory(h.status)}
+                                </Badge>
+                                <span
+                                  className={cx(
+                                    h.status === "rejected" && "text-ink-3 line-through",
+                                  )}
+                                >
+                                  {h.statement}
+                                </span>
+                              </li>
+                            ))}
+                          </ul>
+                        </>
                       )}
                     </div>
                   )}
                 </Card>
-                {finished && <KnownAnswer scenario={id} run={run} />}
+                <RunDetails run={run} recording={recording} baseline={baseline} state={state} />
               </aside>
             </div>
           )}
@@ -299,75 +291,138 @@ function IncidentView({ id }: { id: string }) {
   );
 }
 
-function ModePicker({
+function theory(status: string): string {
+  return status === "supported"
+    ? "backed by evidence"
+    : status === "rejected"
+      ? "ruled out"
+      : "to check";
+}
+
+/** What is on screen and how to control it, in plain words. */
+function Watching({
   mode,
   setMode,
+  state,
   hasRecording,
-  recording,
+  baseline,
+  replay,
+  onStartLive,
+  onStop,
+  running,
 }: {
   mode: Mode;
   setMode: (m: Mode) => void;
+  state: RunState;
   hasRecording: boolean;
-  recording: RunRecording | null;
+  baseline: boolean;
+  replay: ReturnType<typeof useReplay> | null;
+  onStartLive: (model: string) => void;
+  onStop: () => void;
+  running: boolean;
 }) {
-  const options: { id: Mode; label: string; detail: string; disabled?: boolean }[] = [
-    {
-      id: "recorded",
-      label: "Recorded AI run",
-      detail: hasRecording
-        ? recording
-          ? `A real ${recording.agent.label} run from ${dateTimeUtc(recording.recordedAt)}, replayed at reading speed.`
-          : "A real Workers AI run, replayed at reading speed."
-        : "No recorded run for this incident yet.",
-      disabled: !hasRecording,
-    },
-    {
-      id: "live",
-      label: "Live AI run",
-      detail: "Runs Gemma 4 on Workers AI now, within a small shared daily allowance.",
-    },
-    {
-      id: "baseline",
-      label: "Baseline (no AI)",
-      detail: "Fixed rules over the same tools, in your browser. A reference point, not AI.",
-    },
-  ];
+  const recording = state.kind === "replay" ? state.recording : null;
+  const others = (
+    <div className="mt-3 flex flex-wrap gap-2 border-t hairline pt-3 text-sm">
+      {mode !== "recorded" && hasRecording && (
+        <Button onClick={() => setMode("recorded")}>Watch the recorded AI run</Button>
+      )}
+      {mode !== "live" && <Button onClick={() => setMode("live")}>Run the AI live</Button>}
+      {mode !== "baseline" && (
+        <Button variant="ghost" onClick={() => setMode("baseline")}>
+          Compare: fixed rules, no AI
+        </Button>
+      )}
+    </div>
+  );
+
+  let title: string;
+  let body: React.ReactNode;
+  if (mode === "none") {
+    title = "No recorded AI run for this incident yet";
+    body =
+      "New runs are recorded every day. Until then you can run the AI live now, or see what a fixed set of rules finds with the same tools.";
+  } else if (mode === "live" && state.kind !== "live") {
+    title = "Run the AI live";
+    body = null;
+  } else if (state.kind === "live") {
+    title = running ? "The AI is investigating now" : "Live run finished";
+    body =
+      "Gemma 4 is choosing every step on Cloudflare Workers AI right now. The tools run in your browser over the simulated shop's data.";
+  } else if (baseline) {
+    title = "Fixed rules, not AI";
+    body =
+      "A short script that always takes the same steps with the same tools. It's here to show what the AI adds.";
+  } else {
+    title = "A recorded run of the AI";
+    body = (
+      <>
+        A real run of Gemma 4, an open AI model
+        {recording ? `, recorded ${dateTimeUtc(recording.recordedAt)}` : ""}, replayed at reading
+        speed. It can read the shop's logs, measurements and change history, but it can't change
+        anything.
+      </>
+    );
+  }
+
   return (
-    <fieldset className="grid gap-2 sm:grid-cols-3">
-      <legend className="sr-only">Run</legend>
-      {options.map((o) => (
-        <label
-          key={o.id}
-          className={cx(
-            "rounded-xl border px-3 py-2 text-left transition-colors has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-accent",
-            o.disabled ? "cursor-not-allowed opacity-50" : "cursor-pointer",
-            mode === o.id
-              ? "border-accent/60 bg-accent/10"
-              : "hairline bg-surface hover:bg-raised/50",
+    <Card className="p-4">
+      <div className="flex flex-wrap items-start gap-3">
+        <div className="min-w-0 flex-1">
+          <h2 className="font-semibold">{title}</h2>
+          {body && <p className="mt-1 max-w-3xl text-sm text-ink-2">{body}</p>}
+        </div>
+        <div className="flex flex-wrap items-center gap-1">
+          {replay && !replay.done && (
+            <>
+              <Button variant="ghost" onClick={replay.toggle}>
+                {replay.playing ? "Pause" : "Play"}
+              </Button>
+              <Button variant="ghost" onClick={() => replay.setSpeed(replay.speed === 1 ? 3 : 1)}>
+                {replay.speed}× speed
+              </Button>
+              <Button variant="primary" onClick={replay.skip}>
+                Skip to end
+              </Button>
+            </>
           )}
-        >
-          <input
-            type="radio"
-            name="run-mode"
-            value={o.id}
-            checked={mode === o.id}
-            disabled={o.disabled}
-            onChange={() => setMode(o.id)}
-            className="sr-only"
+          {replay?.done && (
+            <Button variant="ghost" onClick={replay.restart}>
+              Replay
+            </Button>
+          )}
+          {state.kind === "live" && running && (
+            <Button variant="ghost" onClick={onStop}>
+              Stop
+            </Button>
+          )}
+        </div>
+      </div>
+      {replay && !replay.done && (
+        <div className="mt-3 h-1 overflow-hidden rounded-full bg-grid" aria-hidden="true">
+          <div
+            className="h-full bg-accent transition-[width]"
+            style={{ width: `${Math.round(replay.progress * 100)}%` }}
           />
-          <span className="flex items-center gap-2 text-sm font-medium">
-            <span
-              className={cx(
-                "h-3 w-3 rounded-full border",
-                mode === o.id ? "border-accent bg-accent" : "border-axis",
-              )}
-            />
-            {o.label}
-          </span>
-          <span className="mt-0.5 block text-xs text-ink-2">{o.detail}</span>
-        </label>
-      ))}
-    </fieldset>
+        </div>
+      )}
+      {state.kind === "loading" && (
+        <p className="mt-3 flex items-center gap-2 text-sm text-ink-2">
+          <Spinner /> {state.message}
+        </p>
+      )}
+      {state.kind === "error" && (
+        <p className="mt-3 flex items-start gap-2 rounded-lg border border-critical/30 bg-critical/5 px-3 py-2 text-sm">
+          <StatusIcon status="error" /> {state.message}
+        </p>
+      )}
+      {mode === "live" && state.kind !== "live" && state.kind !== "loading" && (
+        <LivePanel onStart={onStartLive} />
+      )}
+      {(mode === "none" || state.kind === "replay" || (state.kind === "live" && !running)) &&
+        others}
+      {mode === "live" && state.kind !== "live" && others}
+    </Card>
   );
 }
 
@@ -380,16 +435,16 @@ function LivePanel({ onStart }: { onStart: (model: string) => void }) {
   }, []);
   if (status === undefined) {
     return (
-      <p className="flex items-center gap-2 text-sm text-ink-2">
-        <Spinner /> Checking today's allowance…
+      <p className="mt-2 flex items-center gap-2 text-sm text-ink-2">
+        <Spinner /> Checking today's free allowance…
       </p>
     );
   }
   if (status === null) {
     return (
-      <Card className="p-4 text-sm text-ink-2">
-        Live runs need the hosted gateway, which is not reachable from this page.
-      </Card>
+      <p className="mt-2 text-sm text-ink-2">
+        Live runs need the hosted server, which this page can't reach.
+      </p>
     );
   }
   const s = status.live;
@@ -399,47 +454,38 @@ function LivePanel({ onStart }: { onStart: (model: string) => void }) {
     : !model
       ? "No model is available for live runs."
       : s.visitorRunsLeft <= 0
-        ? "You have used today's live run."
+        ? "You've used today's live run. The recorded runs still work."
         : s.available < s.runReserve
-          ? "Today's allowance for live runs is used up."
+          ? "Today's free AI allowance for live runs is used up. It resets at 08:00 Malaysia time (00:00 UTC)."
           : null;
   return (
-    <Card className="flex flex-col gap-3 p-4 sm:flex-row sm:items-center">
-      <div className="flex-1 text-sm">
-        <p>
-          A live run uses about {int(s.runReserve)} neurons of a shared free Workers AI allowance.
-          Today: <span className="font-medium">{int(s.available)}</span> of {int(s.dailyCap)}{" "}
-          neurons left, resets at 00:00 UTC.
-        </p>
-        <p className="mt-1 text-xs text-ink-2">
-          {reason ??
-            "One live run per visitor per day. The model call goes through a metered gateway; the tools run in your browser."}
-        </p>
-      </div>
+    <div className="mt-3 flex flex-col gap-3 sm:flex-row sm:items-center">
+      <p className="flex-1 text-sm text-ink-2">
+        {reason ??
+          `Gemma 4 investigates this incident now, step by step. It takes about a minute and uses part of a small free daily allowance (${int(s.available)} of ${int(s.dailyCap)} units left today).`}
+      </p>
       <Button variant="primary" disabled={!!reason} onClick={() => model && onStart(model.key)}>
-        Start live run{model ? ` with ${model.label}` : ""}
+        Start the live run
       </Button>
-    </Card>
+    </div>
   );
 }
 
-function RunBar({
+/** The numbers behind a run, for people who want them. */
+function RunDetails({
   run,
-  live,
-  replay,
   recording,
-  label,
+  baseline,
+  state,
 }: {
   run: ReturnType<typeof deriveRun>;
-  live: { meter: { spent: number; reserved: number } | null; cancel: () => void } | null;
-  replay: ReturnType<typeof useReplay> | null;
   recording: RunRecording | null;
-  label: string;
+  baseline: boolean;
+  state: RunState;
 }) {
   const verified = run.findings.filter((f) => f.verified).length;
   const elapsed = run.span ? run.span.end - run.span.start : 0;
-  const noModel = run.provider === "incidentlens.baseline";
-  const neurons = noModel ? null : (run.totals.neurons ?? recording?.result.neurons ?? null);
+  const neurons = baseline ? null : (run.totals.neurons ?? recording?.result.neurons ?? null);
   const download = () => {
     if (!recording) return;
     const url = URL.createObjectURL(
@@ -451,95 +497,45 @@ function RunBar({
     a.click();
     URL.revokeObjectURL(url);
   };
+  const rows: [string, string][] = [
+    ["Run by", baseline ? "Fixed rules (no AI)" : (recording?.agent.label ?? "Gemma 4 26B")],
+    ["Outcome", run.status ? statusLabel(run.status) : "In progress"],
+    ["Steps", String(run.totals.turns)],
+    ["Tool calls", String(run.totals.toolCalls)],
+    ["Clues checked", `${verified} of ${run.findings.length}`],
+    [
+      "Tokens in / out",
+      baseline
+        ? "None"
+        : `${compact(run.totals.inputTokens)} / ${compact(run.totals.outputTokens)}`,
+    ],
+    ["Workers AI neurons", neurons !== null ? int(neurons) : "None"],
+    ["Time", duration(recording ? recording.result.durationMs : elapsed)],
+  ];
+  if (state.kind === "live" && state.meter) {
+    rows.push([
+      "Reserved",
+      `${int(state.meter.spent)} of ${int(state.meter.reserved)} neurons used`,
+    ]);
+  }
   return (
-    <Card className="p-3">
-      <div className="flex flex-wrap items-center gap-2">
-        <Badge tone="accent">{label}</Badge>
-        {run.status ? (
-          <Badge
-            tone={
-              run.status === "completed" ? "good" : run.status === "failed" ? "critical" : "warning"
-            }
-          >
-            {statusLabel(run.status)}
-          </Badge>
-        ) : (
-          <Badge tone="neutral">{live ? "running" : "replaying"}</Badge>
-        )}
-        <div className="ml-auto flex flex-wrap items-center gap-1">
-          {replay && !replay.done && (
-            <>
-              <Button variant="ghost" className="px-2 py-1 text-xs" onClick={replay.toggle}>
-                {replay.playing ? "Pause" : "Play"}
-              </Button>
-              <Button
-                variant="ghost"
-                className="px-2 py-1 text-xs"
-                onClick={() => replay.setSpeed(replay.speed === 1 ? 3 : 1)}
-              >
-                {replay.speed}× speed
-              </Button>
-              <Button variant="ghost" className="px-2 py-1 text-xs" onClick={replay.skip}>
-                Skip to end
-              </Button>
-            </>
-          )}
-          {replay?.done && (
-            <Button variant="ghost" className="px-2 py-1 text-xs" onClick={replay.restart}>
-              Replay
-            </Button>
-          )}
-          {live && !run.status && (
-            <Button variant="ghost" className="px-2 py-1 text-xs" onClick={live.cancel}>
-              Stop
-            </Button>
-          )}
-          {recording && run.status && (
-            <Button variant="ghost" className="px-2 py-1 text-xs" onClick={download}>
-              Download JSON
-            </Button>
-          )}
-        </div>
-      </div>
-      {replay && !replay.done && (
-        <div className="mt-2 h-1 overflow-hidden rounded-full bg-grid" aria-hidden="true">
-          <div
-            className="h-full bg-accent transition-[width]"
-            style={{ width: `${Math.round(replay.progress * 100)}%` }}
-          />
-        </div>
+    <details className="rounded-xl border hairline bg-surface px-4 py-3 text-sm">
+      <summary className="cursor-pointer font-medium text-ink-2 hover:text-ink">
+        Run details
+      </summary>
+      <dl className="mt-2 grid grid-cols-[auto_1fr] gap-x-4 gap-y-1">
+        {rows.map(([k, v]) => (
+          <div key={k} className="contents">
+            <dt className="text-ink-3">{k}</dt>
+            <dd className="tabular text-ink">{v}</dd>
+          </div>
+        ))}
+      </dl>
+      {recording && run.status && (
+        <Button variant="ghost" className="mt-2 -ml-3" onClick={download}>
+          Download the run as JSON
+        </Button>
       )}
-      <div className="mt-3 grid grid-cols-3 gap-3 sm:grid-cols-6">
-        <Stat label="Turns" value={run.totals.turns} />
-        <Stat
-          label="Tool calls"
-          value={run.totals.toolCalls}
-          hint={run.totals.toolErrors ? `${run.totals.toolErrors} errors` : undefined}
-        />
-        <Stat label="Findings verified" value={`${verified}/${run.findings.length}`} />
-        <Stat
-          label="Tokens in / out"
-          value={
-            noModel
-              ? "–"
-              : `${compact(run.totals.inputTokens)} / ${compact(run.totals.outputTokens)}`
-          }
-          hint={noModel ? "The baseline does not call a model" : undefined}
-        />
-        <Stat
-          label="Neurons"
-          value={neurons !== null ? int(neurons) : "–"}
-          hint={
-            live?.meter
-              ? `${int(live.meter.spent)} of ${int(live.meter.reserved)} reserved`
-              : undefined
-          }
-        />
-        <Stat
-          label={recording ? "Run time" : "Elapsed"}
-          value={duration(recording ? recording.result.durationMs : elapsed)}
-        />
-      </div>
-    </Card>
+    </details>
   );
 }

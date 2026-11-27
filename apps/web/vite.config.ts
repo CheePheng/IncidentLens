@@ -16,5 +16,10 @@ export default defineConfig({
     cloudflare({ remoteBindings: process.env.INCIDENTLENS_REMOTE_AI === "1" }),
   ],
   worker: { format: "es" },
-  build: { target: "es2022", chunkSizeWarningLimit: 1500 },
+  build: {
+    target: "es2022",
+    chunkSizeWarningLimit: 1500,
+    // Fonts stay files: the CSP allows fonts from this origin only, not data: URLs.
+    assetsInlineLimit: (file: string) => (/\.woff2?$/.test(file) ? false : undefined),
+  },
 });

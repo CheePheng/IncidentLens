@@ -29,24 +29,23 @@ async function page(width, height) {
 
 const d = await page(1280, 860);
 await d.goto(`${BASE}/`);
-await d.waitForSelector("text=Choose an incident");
+await d.waitForSelector("text=An AI that works out why a website broke");
+await d.waitForSelector("text=Watch the AI investigate");
 await d.screenshot({ path: `${OUT}/home-desktop.png`, fullPage: true });
 
-await d.goto(`${BASE}/incidents/order-latency-slo`);
+await d.goto(`${BASE}/incidents/checkout-latency`);
+await d.getByRole("button", { name: "Skip to end" }).click({ timeout: 30_000 });
 await d
   .waitForSelector("text=Report accepted", { timeout: 60_000 })
-  .catch(() => problems.push("no 'Report accepted' within 60s"));
-await d
-  .getByRole("button", { name: "Skip to end" })
-  .click()
-  .catch(() => {});
+  .catch(() => problems.push("no 'Report accepted' after skipping to the end"));
 await d.waitForTimeout(500);
 await d.screenshot({ path: `${OUT}/incident-desktop.png`, fullPage: true });
-await d.getByRole("button", { name: "Compare with the known answer" }).click();
-await d.waitForTimeout(300);
-await d.locator("#report").screenshot({ path: `${OUT}/report-desktop.png` });
+await d
+  .waitForSelector("text=Was it right?", { timeout: 10_000 })
+  .catch(() => problems.push("no 'Was it right?' panel"));
+await d.locator("#answer").screenshot({ path: `${OUT}/report-desktop.png` });
 
-await d.getByRole("tab", { name: "Telemetry" }).click();
+await d.getByRole("tab", { name: "The data it searched" }).click();
 await d.waitForSelector("text=Requests/min", { timeout: 30_000 });
 await d.screenshot({ path: `${OUT}/telemetry-services.png`, fullPage: true });
 await d.getByRole("tab", { name: "Metrics" }).click();
@@ -71,7 +70,7 @@ await d.getByRole("tab", { name: "Traces" }).click();
 await d.waitForTimeout(1200);
 await d
   .locator("ul li button")
-  .filter({ hasText: "ms" })
+  .filter({ hasText: /\d\s?m?s\b/ })
   .first()
   .click()
   .catch((e) => problems.push(`trace click: ${e.message}`));
@@ -79,7 +78,7 @@ await d
   .waitForSelector("text=critical path", { timeout: 30_000 })
   .catch(() => problems.push("no trace waterfall"));
 await d.screenshot({ path: `${OUT}/telemetry-traces.png`, fullPage: true });
-await d.getByRole("tab", { name: "Agent trace" }).click();
+await d.getByRole("tab", { name: "Behind the scenes" }).click();
 await d.waitForTimeout(500);
 await d.screenshot({ path: `${OUT}/agent-trace.png`, fullPage: true });
 
@@ -89,16 +88,18 @@ await d.screenshot({ path: `${OUT}/about-desktop.png`, fullPage: true });
 
 const m = await page(390, 844);
 await m.goto(`${BASE}/`);
-await m.waitForSelector("text=Choose an incident");
+await m.waitForSelector("text=Watch the AI investigate");
 await m.screenshot({ path: `${OUT}/home-mobile.png`, fullPage: true });
 await m.goto(`${BASE}/incidents/checkout-errors-timeouts`);
-await m
-  .waitForSelector("text=Report accepted", { timeout: 60_000 })
-  .catch(() => problems.push("mobile: no report"));
+await m.waitForSelector("text=No recorded AI run for this incident yet");
+await m.getByRole("button", { name: "Compare: fixed rules, no AI" }).click();
 await m
   .getByRole("button", { name: "Skip to end" })
-  .click()
+  .click({ timeout: 30_000 })
   .catch(() => {});
+await m
+  .waitForSelector("text=Report accepted", { timeout: 60_000 })
+  .catch(() => problems.push("mobile: the fixed rules gave no report"));
 await m.waitForTimeout(500);
 await m.screenshot({ path: `${OUT}/incident-mobile.png`, fullPage: true });
 const overflow = await m.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);

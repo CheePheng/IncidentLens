@@ -75,8 +75,8 @@ export function App() {
       </main>
       <footer className="border-t hairline">
         <div className="mx-auto flex max-w-6xl flex-wrap items-center gap-x-4 gap-y-1 px-4 py-4 text-xs text-ink-3">
-          <span>IncidentLens · open-source incident investigation agent</span>
-          <span>Simulated incidents; no real systems are involved.</span>
+          <span>IncidentLens is an open-source AI agent for investigating outages.</span>
+          <span>The shop and its incidents are simulated; no real systems are involved.</span>
         </div>
       </footer>
     </div>
