@@ -120,7 +120,6 @@ export function Home() {
                 <p className="mt-1 text-sm text-ink-2">
                   {PLAIN[s.id]?.what ?? s.alert.description}
                 </p>
-                <p className="mt-2 font-mono text-xs text-ink-3">{s.alert.name}</p>
               </Link>
             </li>
           ))}

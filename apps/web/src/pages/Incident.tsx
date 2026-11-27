@@ -4,7 +4,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AgentTrace } from "../components/AgentTrace.js";
 import { Explorer } from "../components/Explorer.js";
 import { KnownAnswer, ReportView } from "../components/Report.js";
-import { statusLabel, Timeline } from "../components/Timeline.js";
+import { statusLabel, TechnicalContext, Timeline } from "../components/Timeline.js";
 import {
   Badge,
   Button,
@@ -66,6 +66,7 @@ function IncidentView({ id }: { id: string }) {
   const recordings = useMemo(() => recordingsFor(id), [id]);
   const [mode, setMode] = useState<Mode>(recordings.length > 0 ? "recorded" : "none");
   const [tab, setTab] = useState<Tab>("investigation");
+  const [technical, setTechnical] = useState(false);
   const [prepared, setPrepared] = useState<PreparedScenario | null>(null);
   const [state, setState] = useState<RunState>({ kind: "idle" });
   const cancelRef = useRef<(() => void) | null>(null);
@@ -181,11 +182,16 @@ function IncidentView({ id }: { id: string }) {
         <p className="mt-3 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-ink-3">
           <SeverityDot severity={info.alert.severity} />
           <span>
-            The alert: <span className="font-mono text-ink-2">{info.alert.name}</span> on{" "}
-            <span className="font-mono">{info.alert.service}</span>
-            {alert && <>, fired {timeUtc(alert.firedAt, false)} UTC</>}.
+            {alert
+              ? `The alarm went off at ${timeUtc(alert.firedAt, false)}.`
+              : "An alarm went off."}
           </span>
-          <span>{info.alert.description}</span>
+          {technical && (
+            <span>
+              Alert <span className="font-mono text-ink-2">{info.alert.name}</span> on{" "}
+              <span className="font-mono">{info.alert.service}</span>: {info.alert.description}
+            </span>
+          )}
         </p>
       </header>
 
@@ -203,16 +209,26 @@ function IncidentView({ id }: { id: string }) {
 
       {showRun && (
         <>
-          <Tabs
-            label="Views"
-            value={tab}
-            onChange={setTab}
-            tabs={[
-              { id: "investigation", label: "Investigation" },
-              { id: "telemetry", label: "The data it searched" },
-              { id: "trace", label: "Behind the scenes" },
-            ]}
-          />
+          <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
+            <Tabs
+              label="Views"
+              value={tab}
+              onChange={setTab}
+              tabs={[
+                { id: "investigation", label: "Investigation" },
+                { id: "telemetry", label: "The data it searched" },
+                { id: "trace", label: "Behind the scenes" },
+              ]}
+            />
+            <label className="flex cursor-pointer items-center gap-2 text-sm text-ink-2">
+              <input
+                type="checkbox"
+                checked={technical}
+                onChange={(e) => setTechnical(e.target.checked)}
+              />
+              Show technical details
+            </label>
+          </div>
           {tab === "investigation" && (
             <div className="grid gap-6 lg:grid-cols-[minmax(0,1fr)_400px]">
               <div className="min-w-0">
@@ -221,7 +237,9 @@ function IncidentView({ id }: { id: string }) {
                     Jump to the answer ↓
                   </a>
                 )}
-                <Timeline run={run} live={state.kind === "live" || replaying} />
+                <TechnicalContext.Provider value={technical}>
+                  <Timeline run={run} live={state.kind === "live" || replaying} />
+                </TechnicalContext.Provider>
               </div>
               <aside id="answer" className="space-y-3 lg:sticky lg:top-20 lg:self-start">
                 {finished && <KnownAnswer scenario={id} run={run} baseline={baseline} />}

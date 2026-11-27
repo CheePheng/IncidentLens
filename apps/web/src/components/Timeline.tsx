@@ -1,9 +1,12 @@
 import type { Finding } from "@incidentlens/agent";
-import { useMemo, useState } from "react";
+import { createContext, useContext, useMemo, useState } from "react";
 import { type DerivedRun, summarizeArgs, type TimelineItem } from "../lib/derive.js";
 import { duration } from "../lib/format.js";
 import { plainStep } from "../lib/plain.js";
 import { Badge, cx, Mono, StatusIcon } from "./ui.js";
+
+/** Whether to show call ids, arguments, timings and raw quotes. Off for a first-time visitor. */
+export const TechnicalContext = createContext(false);
 
 function theoryLabel(status: string): string {
   return status === "supported"
@@ -92,8 +95,11 @@ function Item({
     case "skill":
       return (
         <p className="text-sm text-ink-2">
-          Read its playbook for this kind of problem{" "}
-          <Mono className="text-ink-3">({item.name})</Mono>
+          Read its playbook for this kind of problem
+          <TechnicalOnly>
+            {" "}
+            <Mono className="text-ink-3">({item.name})</Mono>
+          </TechnicalOnly>
         </p>
       );
     case "plan":
@@ -154,6 +160,10 @@ function Item({
   }
 }
 
+function TechnicalOnly({ children }: { children: React.ReactNode }) {
+  return useContext(TechnicalContext) ? <>{children}</> : null;
+}
+
 export function FindingItem({ finding }: { finding: Finding }) {
   return (
     <div
@@ -176,10 +186,12 @@ export function FindingItem({ finding }: { finding: Finding }) {
         )}
       </div>
       <p className="mt-1 text-sm">{finding.statement}</p>
-      <p className="mt-1 break-all rounded bg-page px-2 py-1 font-mono text-xs text-ink-2">
-        <span className="font-sans text-ink-3">Quoted from {finding.call_id}: </span>“
-        {finding.quote}”
-      </p>
+      <TechnicalOnly>
+        <p className="mt-1 break-all rounded bg-page px-2 py-1 font-mono text-xs text-ink-2">
+          <span className="font-sans text-ink-3">Quoted from {finding.call_id}: </span>“
+          {finding.quote}”
+        </p>
+      </TechnicalOnly>
     </div>
   );
 }
@@ -192,6 +204,7 @@ function ToolItem({
   findings: Finding[];
 }) {
   const [open, setOpen] = useState(false);
+  const technical = useContext(TechnicalContext);
   const args = summarizeArgs(item.args);
   const r = item.result;
   return (
@@ -210,13 +223,17 @@ function ToolItem({
         <span className="min-w-0 flex-1">
           <span className="flex flex-wrap items-baseline gap-x-2">
             <span className="text-sm font-medium">{plainStep(item.tool, item.args)}</span>
-            <Mono className="text-ink-3">{item.callId}</Mono>
+            {technical && <Mono className="text-ink-3">{item.callId}</Mono>}
             {r?.suspicious && <Badge tone="warning">untrusted content flagged</Badge>}
             {r && r.attempts > 1 && <Badge tone="neutral">{r.attempts} attempts</Badge>}
           </span>
-          {args && <span className="block truncate font-mono text-xs text-ink-2">{args}</span>}
+          {technical && args && (
+            <span className="block truncate font-mono text-xs text-ink-2">{args}</span>
+          )}
         </span>
-        {r && <span className="shrink-0 text-xs text-ink-3 tabular">{duration(r.durationMs)}</span>}
+        {technical && r && (
+          <span className="shrink-0 text-xs text-ink-3 tabular">{duration(r.durationMs)}</span>
+        )}
         <svg
           className={cx(
             "mt-0.5 h-4 w-4 shrink-0 text-ink-3 transition-transform",

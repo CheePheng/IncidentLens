@@ -55,7 +55,7 @@ export function App() {
               How it works
             </Link>
             <a href={SOURCE_URL} target="_blank" rel="noreferrer" className={nav}>
-              Source
+              Code
             </a>
           </nav>
         </div>
