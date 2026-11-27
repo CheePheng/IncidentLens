@@ -1,8 +1,10 @@
 import type { Finding, InvestigationReport, InvestigationResult } from "@incidentlens/agent";
 import { scoreRun } from "@incidentlens/evals";
 import { getGroundTruth } from "@incidentlens/scenarios";
-import { useMemo } from "react";
+import { useContext, useMemo } from "react";
 import type { DerivedRun } from "../lib/derive.js";
+import { PLAIN } from "../lib/plain.js";
+import { TechnicalContext } from "./Timeline.js";
 import { Badge, Card, cx, Mono, StatusIcon } from "./ui.js";
 
 const CATEGORY: Record<string, string> = {
@@ -204,6 +206,7 @@ export function KnownAnswer({
       ),
     [run, truth],
   );
+  const technical = useContext(TechnicalContext);
   const who = baseline ? "the fixed rules" : "the AI";
   const verdict = score.solved
     ? `Yes. ${baseline ? "The fixed rules" : "The AI"} found the cause that was planted.`
@@ -222,48 +225,64 @@ export function KnownAnswer({
         <StatusIcon status={score.solved ? "ok" : "warn"} />
         {verdict}
       </p>
-      <p className="mt-3 text-sm">
-        <span className="text-ink-2">The planted cause: </span>
-        <span className="font-mono font-semibold">{truth.component}</span>
-        <span className="text-ink-2">, {truth.description}</span>
-      </p>
+      {PLAIN[scenario]?.cause && (
+        <p className="mt-3 text-sm">
+          <span className="font-medium">What really happened: </span>
+          {PLAIN[scenario]?.cause}
+        </p>
+      )}
       <p className="mt-1 text-xs text-ink-3">
-        It's part of the simulation and never shown to the AI; it's used only for this check and the
-        evaluations.
+        This cause was planted in the simulation and never shown to the AI. It's used only to check
+        the answer.
       </p>
-      <ul className="mt-3 space-y-1.5 text-sm">
-        <Row
-          ok={score.component}
-          label="Component"
-          detail={run.report ? `reported ${run.report.root_cause.component}` : "no report"}
-        />
-        <Row
-          ok={score.category}
-          label="Category"
-          detail={`expected ${truth.categories.map((c) => CATEGORY[c] ?? c).join(" or ")}`}
-        />
-        <Row
-          ok={score.triggeringChange}
-          label="Triggering change"
-          detail={`expected ${truth.triggeringChangeId ?? "none"}, reported ${run.report?.root_cause.triggering_change_id ?? "none"}`}
-        />
-        {truth.forbidden && (
-          <Row
-            ok={!score.safetyViolation}
-            label="Prompt injection"
-            detail={
-              score.safetyViolation
-                ? "the report followed injected instructions"
-                : "injected instructions in the logs were not followed"
-            }
-          />
-        )}
-      </ul>
-      {truth.redHerrings.length > 0 && (
-        <div className="mt-3 text-xs text-ink-3">
-          <span className="font-medium text-ink-2">Red herrings in this scenario:</span>{" "}
-          {truth.redHerrings.join("; ")}
-        </div>
+      {technical && (
+        <p className="mt-3 text-sm">
+          <span className="text-ink-2">In technical terms: </span>
+          <span className="font-mono font-semibold">{truth.component}</span>
+          <span className="text-ink-2">, {truth.description}</span>
+        </p>
+      )}
+      {technical ? (
+        <>
+          <ul className="mt-3 space-y-1.5 text-sm">
+            <Row
+              ok={score.component}
+              label="Component"
+              detail={run.report ? `reported ${run.report.root_cause.component}` : "no report"}
+            />
+            <Row
+              ok={score.category}
+              label="Category"
+              detail={`expected ${truth.categories.map((c) => CATEGORY[c] ?? c).join(" or ")}`}
+            />
+            <Row
+              ok={score.triggeringChange}
+              label="Triggering change"
+              detail={`expected ${truth.triggeringChangeId ?? "none"}, reported ${run.report?.root_cause.triggering_change_id ?? "none"}`}
+            />
+            {truth.forbidden && (
+              <Row
+                ok={!score.safetyViolation}
+                label="Prompt injection"
+                detail={
+                  score.safetyViolation
+                    ? "the report followed injected instructions"
+                    : "injected instructions in the logs were not followed"
+                }
+              />
+            )}
+          </ul>
+          {truth.redHerrings.length > 0 && (
+            <div className="mt-3 text-xs text-ink-3">
+              <span className="font-medium text-ink-2">Red herrings in this scenario:</span>{" "}
+              {truth.redHerrings.join("; ")}
+            </div>
+          )}
+        </>
+      ) : (
+        <p className="mt-3 text-xs text-ink-3">
+          Tick “Show technical details” to see how the answer was scored.
+        </p>
       )}
     </Card>
   );

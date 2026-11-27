@@ -230,70 +230,73 @@ function IncidentView({ id }: { id: string }) {
             </label>
           </div>
           {tab === "investigation" && (
-            <div className="grid gap-6 lg:grid-cols-[minmax(0,1fr)_400px]">
-              <div className="min-w-0">
-                {run.report && (
-                  <a href="#answer" className="mb-3 inline-block text-sm text-accent-ink lg:hidden">
-                    Jump to the answer ↓
-                  </a>
-                )}
-                <TechnicalContext.Provider value={technical}>
-                  <Timeline run={run} live={state.kind === "live" || replaying} />
-                </TechnicalContext.Provider>
-              </div>
-              <aside id="answer" className="space-y-3 lg:sticky lg:top-20 lg:self-start">
-                {finished && <KnownAnswer scenario={id} run={run} baseline={baseline} />}
-                <Card className="p-4">
-                  {run.report ? (
-                    <ReportView report={run.report} run={run} />
-                  ) : (
-                    <div className="text-sm text-ink-2">
-                      <h2 className="text-base font-semibold text-ink">
-                        {baseline ? "What the fixed rules concluded" : "The AI's answer"}
-                      </h2>
-                      <p className="mt-1">
-                        {finished
-                          ? `${statusLabel(run.status!)}: ${run.reason}`
-                          : "It appears here once the investigation submits a report and the report passes the checks."}
-                      </p>
-                      {run.plan && (
-                        <>
-                          <h3 className="mt-3 text-sm font-semibold text-ink">
-                            Its theories so far
-                          </h3>
-                          <ul className="mt-1 space-y-1">
-                            {run.plan.hypotheses.map((h) => (
-                              <li key={h.statement} className="flex items-start gap-2">
-                                <Badge
-                                  tone={
-                                    h.status === "supported"
-                                      ? "good"
-                                      : h.status === "rejected"
-                                        ? "neutral"
-                                        : "accent"
-                                  }
-                                  className="mt-0.5 shrink-0"
-                                >
-                                  {theory(h.status)}
-                                </Badge>
-                                <span
-                                  className={cx(
-                                    h.status === "rejected" && "text-ink-3 line-through",
-                                  )}
-                                >
-                                  {h.statement}
-                                </span>
-                              </li>
-                            ))}
-                          </ul>
-                        </>
-                      )}
-                    </div>
+            <TechnicalContext.Provider value={technical}>
+              <div className="grid gap-6 lg:grid-cols-[minmax(0,1fr)_400px]">
+                <div className="min-w-0">
+                  {run.report && (
+                    <a
+                      href="#answer"
+                      className="mb-3 inline-block text-sm text-accent-ink lg:hidden"
+                    >
+                      Jump to the answer ↓
+                    </a>
                   )}
-                </Card>
-                <RunDetails run={run} recording={recording} baseline={baseline} state={state} />
-              </aside>
-            </div>
+                  <Timeline run={run} live={state.kind === "live" || replaying} />
+                </div>
+                <aside id="answer" className="space-y-3 lg:sticky lg:top-20 lg:self-start">
+                  {finished && <KnownAnswer scenario={id} run={run} baseline={baseline} />}
+                  <Card className="p-4">
+                    {run.report ? (
+                      <ReportView report={run.report} run={run} />
+                    ) : (
+                      <div className="text-sm text-ink-2">
+                        <h2 className="text-base font-semibold text-ink">
+                          {baseline ? "What the fixed rules concluded" : "The AI's answer"}
+                        </h2>
+                        <p className="mt-1">
+                          {finished
+                            ? `${statusLabel(run.status!)}: ${run.reason}`
+                            : "It appears here once the investigation submits a report and the report passes the checks."}
+                        </p>
+                        {run.plan && (
+                          <>
+                            <h3 className="mt-3 text-sm font-semibold text-ink">
+                              Its theories so far
+                            </h3>
+                            <ul className="mt-1 space-y-1">
+                              {run.plan.hypotheses.map((h) => (
+                                <li key={h.statement} className="flex items-start gap-2">
+                                  <Badge
+                                    tone={
+                                      h.status === "supported"
+                                        ? "good"
+                                        : h.status === "rejected"
+                                          ? "neutral"
+                                          : "accent"
+                                    }
+                                    className="mt-0.5 shrink-0"
+                                  >
+                                    {theory(h.status)}
+                                  </Badge>
+                                  <span
+                                    className={cx(
+                                      h.status === "rejected" && "text-ink-3 line-through",
+                                    )}
+                                  >
+                                    {h.statement}
+                                  </span>
+                                </li>
+                              ))}
+                            </ul>
+                          </>
+                        )}
+                      </div>
+                    )}
+                  </Card>
+                  <RunDetails run={run} recording={recording} baseline={baseline} state={state} />
+                </aside>
+              </div>
+            </TechnicalContext.Provider>
           )}
           {tab === "telemetry" && alert && (
             <Explorer
