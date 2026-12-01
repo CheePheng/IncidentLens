@@ -513,10 +513,12 @@ export async function runInvestigation(opts: RunOptions): Promise<InvestigationR
 
   if (budgets.prefetchOverview && !resumed && ledger.calls.length === 0) {
     const end = new Date(opts.brief.now).toISOString();
-    const start = new Date(opts.brief.now - 60 * 60_000).toISOString();
+    const minutesAgo = (m: number) => new Date(opts.brief.now - m * 60_000).toISOString();
+    // Anomalies in the last half hour against the hour before it (the tool's defaults; a longer
+    // window can leave no telemetry to compare with), and every change in the last hour.
     const checks: [string, Record<string, unknown>][] = [
-      ["find_anomalies", { start, end, group_by: "service" }],
-      ["list_changes", { start, end }],
+      ["find_anomalies", { start: minutesAgo(30), end, group_by: "service" }],
+      ["list_changes", { start: minutesAgo(60), end }],
     ];
     const parts: string[] = [];
     for (const [name, input] of checks) {

@@ -120,6 +120,31 @@ describe("tools over a scenario", () => {
     expect(Date.parse(checkout.onset)).toBeLessThanOrEqual(g.anchor + 2 * MIN);
   });
 
+  it("find_anomalies treats minutes before the telemetry starts as missing, not as zero traffic", async () => {
+    // order-latency-slo, as the overview ran it on 2026-11-27: the last hour is all the data there
+    // is, so the default baseline (the hour before) is empty. Read as zeros, it turned steady
+    // traffic into a "surge" on every service.
+    const { client } = await forScenario("order-latency-slo");
+    const whole = await call(client, "find_anomalies", { start: "now-60m", group_by: "service" });
+    expect(whole.data.anomalies).toEqual([]);
+    expect(whole.data.note).toMatch(/^No telemetry before this window to compare with/);
+
+    const { data } = await call(client, "find_anomalies", {
+      start: "now-30m",
+      group_by: "service",
+    });
+    expect(data.baseline_window.start).toBe(whole.data.window.start); // shortened to the data
+    expect(data.note).toMatch(/shortened to the telemetry's coverage/);
+    expect(
+      data.anomalies.filter((a: any) => a.signal === "throughput" && a.baseline === 0),
+    ).toEqual([]);
+    expect(
+      data.anomalies.some(
+        (a: any) => a.signal === "latency_p95" && a.service === "inventory-service",
+      ),
+    ).toBe(true);
+  });
+
   it("get_service_dependencies compares with the previous window", async () => {
     const { client } = await forScenario("checkout-error-rate");
     const { data } = await call(client, "get_service_dependencies", {

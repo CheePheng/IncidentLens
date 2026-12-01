@@ -43,6 +43,13 @@ export function resolveWindow(
   return { start, end };
 }
 
+/** The part of `range` inside `within`, or null when they don't overlap. */
+export function overlap(range: TimeRange, within: TimeRange): TimeRange | null {
+  const start = Math.max(range.start, within.start);
+  const end = Math.min(range.end, within.end);
+  return start < end ? { start, end } : null;
+}
+
 /** The window of the same length immediately before `range`. */
 export function previousWindow(range: TimeRange): TimeRange {
   return { start: range.start - (range.end - range.start), end: range.start };

@@ -21,6 +21,7 @@ import {
   autoStepSeconds,
   iso,
   isoRange,
+  overlap,
   previousWindow,
   resolveWindow,
   ToolInputError,
@@ -340,20 +341,44 @@ const findAnomaliesTool = defineTool({
   }),
   async run(a, { backend, now }) {
     const n = now();
-    const incident = resolveWindow(a, n, 30);
-    const baseline =
+    const asked = resolveWindow(a, n, 30);
+    const askedBaseline =
       a.baseline_start || a.baseline_end
-        ? resolveWindow(
-            { start: a.baseline_start, end: a.baseline_end ?? iso(incident.start) },
-            n,
-            60,
-          )
-        : { start: incident.start - 60 * MIN, end: incident.start };
-    if (baseline.end > incident.start) {
+        ? resolveWindow({ start: a.baseline_start, end: a.baseline_end ?? iso(asked.start) }, n, 60)
+        : { start: asked.start - 60 * MIN, end: asked.start };
+    if (askedBaseline.end > asked.start) {
       throw new ToolInputError(
         "the baseline window must end at or before the start of the window to check",
       );
     }
+    // Minutes outside the telemetry's coverage hold no data, not zeros. Counted as zeros, a
+    // baseline from before the data starts reads as no traffic, so every service looks like a
+    // surge, and latency and error rate have nothing to compare with.
+    const { coverage } = await backend.describe();
+    const covers = coverage
+      ? ` Telemetry covers ${iso(coverage.start)} to ${iso(coverage.end)}.`
+      : "";
+    const incident = coverage ? overlap(asked, coverage) : asked;
+    if (!incident) {
+      return {
+        window: isoRange(asked),
+        anomalies: [],
+        note: `No telemetry in this window.${covers}`,
+      };
+    }
+    const baseline = coverage ? overlap(askedBaseline, coverage) : askedBaseline;
+    if (!baseline) {
+      return {
+        window: isoRange(incident),
+        anomalies: [],
+        note: `No telemetry before this window to compare with. Check a later window, or set baseline_start and baseline_end inside the data.${covers}`,
+      };
+    }
+    const shortened =
+      incident.start !== asked.start ||
+      incident.end !== asked.end ||
+      baseline.start !== askedBaseline.start ||
+      baseline.end !== askedBaseline.end;
     const opts: Parameters<typeof findAnomalies>[1] = {
       incident,
       baseline,
@@ -364,10 +389,17 @@ const findAnomaliesTool = defineTool({
     };
     if (a.services) opts.services = a.services;
     const anomalies = await findAnomalies(backend, opts);
+    const notes: string[] = [];
+    if (shortened) notes.push(`The windows were shortened to the telemetry's coverage.${covers}`);
+    // findAnomalies needs five baseline buckets per signal.
+    if ((baseline.end - baseline.start) / 1000 < 5 * (opts.stepSeconds ?? 60)) {
+      notes.push("The baseline is under five buckets long, too short to compare with.");
+    }
     return {
       window: isoRange(incident),
       baseline_window: isoRange(baseline),
       step_seconds: opts.stepSeconds,
+      ...(notes.length > 0 ? { note: notes.join(" ") } : {}),
       anomalies: anomalies.map((x) => {
         const s = x.signal;
         const where: Record<string, unknown> =
