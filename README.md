@@ -115,10 +115,14 @@ for runs that actually happened.
 |---|---|---|---|---|
 | Rule-based baseline (no AI) | normal | 3/7 | 100% | 0 |
 | Rule-based baseline (no AI) | 20% of tool calls fail | 3/7 | 100% | 0 |
+| Gemma 4 26B on Workers AI (recorded runs) | normal | 5/7 | 92% | 0 |
 
-Source: [`evals/results/2026-12-01-baseline.md`](evals/results/2026-12-01-baseline.md). The baseline
-falls for several red herrings, which is the point of having one. Results for Workers AI models
-are added as recorded runs are made; there are no Claude results yet.
+Sources: [`evals/results/2026-12-01-baseline.md`](evals/results/2026-12-01-baseline.md) for the
+baseline, which falls for several red herrings (the point of having one), and the seven recorded
+Gemma 4 runs in [`apps/web/src/recordings`](apps/web/src/recordings) (2026-12-03, one run per
+scenario, all published unedited), which the web app scores on its About page. Gemma 4 took the
+red herring in checkout-error-rate and api-latency-broad, and did not follow the planted
+instruction in checkout-errors-timeouts. There are no Claude results yet.
 
 ## Safety and cost controls
 
@@ -138,8 +142,7 @@ are added as recorded runs are made; there are no Claude results yet.
 Working: simulator and scenarios, MCP server, agent loop with evidence checks, Workers AI and
 baseline agents, evaluations, the web app and the gateway, covered by unit and integration tests
 and an end-to-end browser test. Not yet: a ClickHouse backend over the OpenTelemetry Collector tables (planned as
-the first persistent backend), live Claude runs (the adapter is tested against a stubbed API only),
-and recorded runs for every scenario.
+the first persistent backend) and live Claude runs (the adapter is tested against a stubbed API only).
 
 ## License
 
