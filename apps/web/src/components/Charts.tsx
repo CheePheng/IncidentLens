@@ -332,6 +332,18 @@ function SeriesTable({ series, times }: { series: LineSeries[]; times: number[] 
   );
 }
 
+/**
+ * How large a share of something a bar stands for: one hue, brighter for more (the dark
+ * surface turns the sequential ramp around). Steps 250, 400 and 600 of the validated blue
+ * ramp: monotone lightness, and the dimmest still clears 2.5:1 on the surface.
+ */
+export const SHARE_COLORS = {
+  "share-high": "#84b9f3",
+  "share-mid": "#338ced",
+  "share-low": "#1757ac",
+} as const;
+export type ShareTone = keyof typeof SHARE_COLORS;
+
 export interface WaterfallRow {
   key: string;
   depth: number;
@@ -340,9 +352,11 @@ export interface WaterfallRow {
   offset: number;
   duration: number;
   status: "ok" | "error";
-  /** Index into SERIES_COLORS, or "critical" for the trace's critical path. */
-  tone: number | "critical" | "muted";
+  /** Index into SERIES_COLORS, a share of the whole (`SHARE_COLORS`), or "muted". */
+  tone: number | ShareTone | "muted";
   repeat?: number;
+  /** More about the row, shown when it is hovered. */
+  detail?: string;
 }
 
 /** Gantt-style rows: bars positioned by start offset and duration within the total. */
@@ -350,17 +364,21 @@ export function Waterfall({
   rows,
   total,
   legend,
+  legendTitle,
 }: {
   rows: WaterfallRow[];
   total: number;
-  legend?: { label: string; tone: number | "critical" | "muted" }[];
+  legend?: { label: string; tone: WaterfallRow["tone"] }[];
+  /** What the legend's colors measure, before its items. */
+  legendTitle?: string;
 }) {
   const color = (tone: WaterfallRow["tone"]) =>
-    tone === "critical" ? "#338ced" : tone === "muted" ? AXIS : SERIES_COLORS[tone];
+    typeof tone === "number" ? SERIES_COLORS[tone] : tone === "muted" ? AXIS : SHARE_COLORS[tone];
   return (
     <div>
       {legend && (
         <ul className="mb-2 flex flex-wrap gap-x-3 gap-y-1 text-xs text-ink-2">
+          {legendTitle && <li className="w-full sm:w-auto">{legendTitle}</li>}
           {legend.map((l) => (
             <li key={l.label} className="flex items-center gap-1.5">
               <span className="h-2 w-3 rounded-sm" style={{ background: color(l.tone) }} />
@@ -376,6 +394,7 @@ export function Waterfall({
         {rows.map((r) => (
           <li
             key={r.key}
+            title={r.detail}
             className="grid grid-cols-[minmax(0,42%)_1fr_auto] items-center gap-2 rounded px-1 py-0.5 hover:bg-raised/60 sm:grid-cols-[minmax(0,34%)_1fr_auto]"
           >
             <span
@@ -385,7 +404,7 @@ export function Waterfall({
               {r.status === "error" && <StatusIcon status="error" />}
               <span
                 className="truncate"
-                title={`${r.label}${r.sublabel ? ` · ${r.sublabel}` : ""}`}
+                title={`${r.label}${r.sublabel ? ` · ${r.sublabel}` : ""}${r.detail ? `\n${r.detail}` : ""}`}
               >
                 {r.label}
                 {r.sublabel && <span className="text-ink-3"> · {r.sublabel}</span>}

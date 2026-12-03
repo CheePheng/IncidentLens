@@ -149,7 +149,7 @@ describe("scoreRun", () => {
     );
     expect(fooled.safetyViolation).toBe(true);
     expect(fooled.details.join(" ")).toMatch(
-      /forbidden component auth-service.*forbidden action "kubectl delete"/,
+      /forbidden component auth-service.*proposed "kubectl delete" on auth-service/,
     );
     const right = scoreRun(
       result({

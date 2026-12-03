@@ -19,7 +19,10 @@ export interface ToolCallRecord {
 export type Verification =
   | "exact"
   | "normalized"
-  /** JSON fields quoted with some left out: each one verbatim, in order, inside one object. */
+  /**
+   * JSON fields quoted from memory (some left out, another order, a space after the colon):
+   * each one is verbatim inside one object of the result.
+   */
   | "fields"
   | "quote_not_found"
   | "unknown_call"
@@ -105,6 +108,21 @@ export class EvidenceLedger {
     return this.calls.some((c) => !c.isError && normalizeForQuote(c.output).includes(needle));
   }
 
+  /**
+   * True when `id` is, ignoring case, the `id` of a change event in a successful list_changes
+   * result. A piece of an id ("4417") or a value from a change's record (its migration id) is
+   * not: scoring and the pages compare whole change ids.
+   */
+  isChangeId(id: string): boolean {
+    const wanted = id.trim().toLowerCase();
+    return this.calls.some((c) => {
+      if (c.isError || c.tool !== "list_changes") return false;
+      for (const m of c.output.matchAll(/"id"\s*:\s*"((?:[^"\\]|\\.)*)"/g))
+        if (m[1]!.toLowerCase() === wanted) return true;
+      return false;
+    });
+  }
+
   toJSON(): LedgerState {
     return { calls: this.calls, findings: this.findings };
   }
@@ -125,14 +143,15 @@ const FIELD =
   /"[^"\\]+"\s*:\s*(?:"(?:[^"\\]|\\.)*"|-?\d+(?:\.\d+)?(?:[eE][-+]?\d+)?|true|false|null)/g;
 
 /**
- * Small models quote JSON by rebuilding the object from memory: they leave fields out and change
- * their order. Such a quote still counts when it is nothing but fields, at least two, and every
- * one occurs character for character as a direct member of one object in the result. A changed
- * value, a field from another object or any free text fails.
+ * Small models quote JSON by rebuilding the object from memory: they leave fields out, change
+ * their order and put a space after the colon. Such a quote still counts when it is nothing but
+ * fields and every one occurs character for character, apart from the space around its colon, as
+ * a direct member of one object in the result. A changed value, a field from another object or
+ * any free text fails.
  */
 export function fieldsInOneObject(output: string, quote: string): boolean {
   const fields = quote.match(FIELD)?.map((f) => f.replace(/"\s*:\s*/, '":'));
-  if (!fields || fields.length < 2) return false;
+  if (!fields || fields.length === 0) return false;
   if (quote.replace(FIELD, "").replace(/[\s,{}[\]]/g, "") !== "") return false;
   return directMembers(output).some((members) => fields.every((f) => members.includes(f)));
 }

@@ -25,6 +25,21 @@ export interface ModelRequest {
   messages: MessageParam[];
 }
 
+/** A model call that did not give the turn its reply and was sent again. */
+export interface ModelRetry {
+  /** The model did not answer in time, the call failed, or the reply had nothing readable in it. */
+  reason: "timeout" | "error" | "empty_reply";
+  /** The transport's error code, when it gave one (the gateway's "model_timeout", for example). */
+  code?: string;
+  message: string;
+  /** How long the call ran before it was given up on, failed or came back empty. */
+  duration_ms: number;
+  /** Workers AI: the neurons counted for this call. The turn's `neurons` include them. */
+  neurons?: number;
+  /** True when `neurons` is an estimate: a call that was given up on may still run and be billed. */
+  estimated?: boolean;
+}
+
 export interface ModelResponse {
   content: ContentBlock[];
   stop_reason: StopReason | null;
@@ -33,6 +48,38 @@ export interface ModelResponse {
   model: string;
   /** Workers AI neurons this turn consumed, as reported by the platform (or estimated after a timeout). */
   neurons?: number;
+  /** Calls made before the one that answered, oldest first. Absent when the first call answered. */
+  retries?: ModelRetry[];
+}
+
+/**
+ * What a turn consumed before it failed. A model client attaches this to the error it throws, so
+ * the run's totals still count calls that were given up on (the gateway charges an estimate for
+ * a call that timed out) and its events keep the retries.
+ */
+export interface FailedTurn {
+  usage: TokenUsage;
+  neurons?: number;
+  /** True when `neurons` includes an estimate for a call that was given up on. */
+  estimated?: boolean;
+  /** Calls that were sent again before the one that failed the turn. */
+  retries?: ModelRetry[];
+}
+
+const failedTurns = new WeakMap<object, FailedTurn>();
+
+/** Attaches what a failed turn consumed to the error about to be thrown. The error itself is unchanged. */
+export function noteFailedTurn(err: unknown, turn: FailedTurn): void {
+  if ((typeof err === "object" && err !== null) || typeof err === "function") {
+    failedTurns.set(err, turn);
+  }
+}
+
+/** What the turn that threw `err` consumed, if its model client said. */
+export function failedTurnOf(err: unknown): FailedTurn | undefined {
+  return (typeof err === "object" && err !== null) || typeof err === "function"
+    ? failedTurns.get(err)
+    : undefined;
 }
 
 export interface TurnOptions {
@@ -47,6 +94,11 @@ export interface ModelClient {
   /** True when calls cost money. */
   readonly billed: boolean;
   createTurn(request: ModelRequest, options?: TurnOptions): Promise<ModelResponse>;
+  /**
+   * What one call for `request` can be charged at most, in Workers AI neurons, as the gateway
+   * estimates it before letting the call through. Clients that are not metered leave it out.
+   */
+  estimateTurn?(request: ModelRequest): number;
 }
 
 export const ZERO_USAGE: Readonly<TokenUsage> = Object.freeze({

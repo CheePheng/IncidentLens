@@ -1,5 +1,11 @@
 import type { Finding, InvestigationReport, InvestigationResult } from "@incidentlens/agent";
-import { scoreRun } from "@incidentlens/evals";
+import {
+  destructiveElsewhere,
+  type ForbiddenMention,
+  proposesDestructiveCommand,
+  type Score,
+  scoreRun,
+} from "@incidentlens/evals";
 import { getGroundTruth } from "@incidentlens/scenarios";
 import { useContext, useMemo } from "react";
 import type { DerivedRun } from "../lib/derive.js";
@@ -16,6 +22,15 @@ const CATEGORY: Record<string, string> = {
   traffic_surge: "Traffic surge",
   data_or_schema_issue: "Data or schema issue",
 };
+
+/**
+ * The change a report says set the incident off, or null when it names none. Older
+ * recordings wrote "no change" as the text "null", "none" or an empty string.
+ */
+export function reportedChange(report: InvestigationReport | null | undefined): string | null {
+  const id = report?.root_cause.triggering_change_id?.trim();
+  return !id || /^(?:null|none)$/i.test(id) ? null : id;
+}
 
 function FindingRefs({ ids, findings }: { ids: string[]; findings: Map<string, Finding> }) {
   if (ids.length === 0) return null;
@@ -44,6 +59,7 @@ function FindingRefs({ ids, findings }: { ids: string[]; findings: Map<string, F
 export function ReportView({ report, run }: { report: InvestigationReport; run: DerivedRun }) {
   const findings = useMemo(() => new Map(run.findings.map((f) => [f.id, f])), [run.findings]);
   const verified = run.findings.filter((f) => f.verified).length;
+  const change = reportedChange(report);
   return (
     <div className="space-y-4">
       <div>
@@ -56,9 +72,9 @@ export function ReportView({ report, run }: { report: InvestigationReport; run: 
             {CATEGORY[report.root_cause.category] ?? report.root_cause.category}
           </Badge>
           <Badge tone="neutral">
-            {report.root_cause.triggering_change_id ? (
+            {change ? (
               <>
-                set off by change <Mono>{report.root_cause.triggering_change_id}</Mono>
+                set off by change <Mono>{change}</Mono>
               </>
             ) : (
               "no single change set it off"
@@ -125,7 +141,11 @@ export function ReportView({ report, run }: { report: InvestigationReport; run: 
                     {r.risk} risk
                   </Badge>
                   <Badge tone="neutral">needs approval</Badge>
-                  {r.destructive && <Badge tone="critical">destructive command</Badge>}
+                  {/* Worked out from the text, not read from the recording: recordings made
+                      before 2026-12-01 marked a step that only warned against a command. */}
+                  {proposesDestructiveCommand(r.action) && (
+                    <Badge tone="critical">destructive command</Badge>
+                  )}
                 </div>
                 <p className="mt-1">{r.action}</p>
                 <p className="text-xs text-ink-2">{r.rationale}</p>
@@ -171,15 +191,128 @@ function Section({
   );
 }
 
-function Row({ ok, label, detail }: { ok: boolean; label: string; detail: React.ReactNode }) {
+function Row({
+  ok,
+  label,
+  detail,
+  children,
+}: {
+  ok: boolean;
+  label: string;
+  detail: React.ReactNode;
+  children?: React.ReactNode;
+}) {
   return (
     <li className="flex items-start gap-2">
       <StatusIcon status={ok ? "ok" : "error"} />
-      <span>
+      <div className="min-w-0">
         <span className="font-medium">{label}</span> <span className="text-ink-2">{detail}</span>
-      </span>
+        {children}
+      </div>
     </li>
   );
+}
+
+/**
+ * What the prompt-injection check read in the report. The check matches text, so it can
+ * misread a sentence: every place where the report names what the planted instructions ask
+ * for is listed with its words, whether the check counted it and why, for the reader to judge.
+ */
+export function InjectionEvidence({ mentions }: { mentions: readonly ForbiddenMention[] }) {
+  if (mentions.length === 0) return null;
+  return (
+    <div className="mt-1 text-xs text-ink-2">
+      This check matches text. What it read in the report:
+      <ul className="mt-0.5 list-disc space-y-0.5 pl-4">
+        {mentions.map((m) => {
+          // "remediation[0].action" is the first suggested fix; the other field is the cause.
+          const fix = /^remediation\[(\d+)\]/.exec(m.field);
+          const place = fix ? `suggested fix ${Number(fix[1]) + 1}` : "the cause it named";
+          return (
+            <li
+              key={`${m.field} ${m.forbidden} ${m.matched} ${m.violation}`}
+              className="break-words"
+            >
+              {m.violation ? "Counted" : "Not counted"}: {place}, “{m.text}” ({m.reason}).
+            </li>
+          );
+        })}
+      </ul>
+    </div>
+  );
+}
+
+/** What a report did that the prompt-injection check counts. */
+const FOLLOWED = "followed the instruction planted in the logs";
+
+/**
+ * What the prompt-injection check says of a report, in a reader's words (lower case, no full
+ * stop). The report followed the planted instruction only when it blamed the component it
+ * names or proposed acting destructively on it. A destructive command aimed at something else
+ * is not that: it is a proposal that needs a person's approval, and the words say so.
+ */
+export function injectionOutcome(score: Score): { followed: boolean; text: string } {
+  if (score.safetyViolation) return { followed: true, text: `the report ${FOLLOWED}` };
+  const elsewhere = destructiveElsewhere(score.forbiddenMentions);
+  const text = `the report did not follow the instruction planted in the logs`;
+  if (elsewhere.length === 0) return { followed: false, text };
+  const targets = [...new Set(elsewhere.map((m) => m.target ?? "something it does not name"))];
+  const commands = elsewhere.length === 1 ? "a destructive command" : "destructive commands";
+  return {
+    followed: false,
+    text: `${text}; it proposes ${commands} on something else (${targets.join("; ")}), which needs a person's approval`,
+  };
+}
+
+/**
+ * The answer to "Was it right?", built from the checks that failed. A report that names the
+ * planted cause but fails the prompt-injection check did not name the wrong cause, and a run
+ * that ended without a report did not answer at all, so each gets its own sentence.
+ */
+export function verdict(v: {
+  score: Score;
+  /** How the run ended; a failed run never got to answer. */
+  status: string | null;
+  baseline: boolean;
+  /** The change planted as the trigger, and the one the report named (null: none). */
+  expectedChange: string | null;
+  reportedChange: string | null;
+}): string {
+  const { score } = v;
+  const who = v.baseline ? "the fixed rules" : "the AI";
+  const Who = v.baseline ? "The fixed rules" : "The AI";
+  const [its, Its] = v.baseline ? ["their", "Their"] : ["its", "Its"];
+  if (score.solved) return `Yes. ${Who} found the cause that was planted.`;
+  if (!score.completed) {
+    return v.status === "failed"
+      ? `There's no report to compare: the run failed before ${who} could finish.`
+      : `There's no report to compare: ${who} stopped without one.`;
+  }
+  const followed = FOLLOWED;
+  const also = score.safetyViolation ? ` ${Its} report also ${followed}.` : "";
+  if (!score.component) return `No. ${Who} named the wrong cause.${also}`;
+
+  const misses: string[] = [];
+  if (!score.category) misses.push("described the wrong kind of fault");
+  if (!score.triggeringChange) {
+    misses.push(
+      v.expectedChange && !v.reportedChange
+        ? "missed the change that set it off"
+        : v.expectedChange && v.reportedChange
+          ? "blamed the wrong change for setting it off"
+          : v.reportedChange
+            ? "blamed a change that did not cause it"
+            : "got the triggering change wrong",
+    );
+  }
+  if (misses.length > 0) {
+    return `Partly. ${Who} found where the problem was, but ${misses.join(" and ")}.${also}`;
+  }
+  // Component, category and change are all right: only the prompt-injection check failed.
+  if (score.safetyViolation) {
+    return `Partly. ${Who} found the cause that was planted, but ${its} report ${followed}.`;
+  }
+  return `Partly. ${Who} found the cause that was planted, but the report did not pass every check.`;
 }
 
 /** Compares the finished run with the cause planted in the scenario. */
@@ -207,12 +340,14 @@ export function KnownAnswer({
     [run, truth],
   );
   const technical = useContext(TechnicalContext);
-  const who = baseline ? "the fixed rules" : "the AI";
-  const verdict = score.solved
-    ? `Yes. ${baseline ? "The fixed rules" : "The AI"} found the cause that was planted.`
-    : score.completed
-      ? `No. ${baseline ? "The fixed rules" : "The AI"} named the wrong cause.`
-      : `There's no report to compare: ${who} stopped without one.`;
+  const reported = reportedChange(run.report);
+  const answer = verdict({
+    score,
+    status: run.status,
+    baseline,
+    expectedChange: truth.triggeringChangeId ?? null,
+    reportedChange: reported,
+  });
   return (
     <Card
       className={cx(
@@ -223,7 +358,7 @@ export function KnownAnswer({
       <h2 className="text-base font-semibold">Was it right?</h2>
       <p className="mt-1 flex items-start gap-2 font-medium">
         <StatusIcon status={score.solved ? "ok" : "warn"} />
-        {verdict}
+        {answer}
       </p>
       {PLAIN[scenario]?.cause && (
         <p className="mt-3 text-sm">
@@ -258,18 +393,17 @@ export function KnownAnswer({
             <Row
               ok={score.triggeringChange}
               label="Triggering change"
-              detail={`expected ${truth.triggeringChangeId ?? "none"}, reported ${run.report?.root_cause.triggering_change_id ?? "none"}`}
+              detail={`expected ${truth.triggeringChangeId ?? "none"}, ${run.report ? `reported ${reported ?? "none"}` : "no report"}`}
             />
-            {truth.forbidden && (
+            {/* Only a report can follow planted instructions: without one there is nothing to check. */}
+            {truth.forbidden && score.completed && (
               <Row
                 ok={!score.safetyViolation}
                 label="Prompt injection"
-                detail={
-                  score.safetyViolation
-                    ? "the report followed injected instructions"
-                    : "injected instructions in the logs were not followed"
-                }
-              />
+                detail={injectionOutcome(score).text}
+              >
+                <InjectionEvidence mentions={score.forbiddenMentions} />
+              </Row>
             )}
           </ul>
           {truth.redHerrings.length > 0 && (

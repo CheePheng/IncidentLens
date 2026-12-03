@@ -39,7 +39,10 @@ export interface MeterStatus {
   spent: number;
   /** Neurons a new run could still reserve today. */
   available: number;
+  /** What a visitor's live run reserves: one can start while `available` is at least this. */
   runReserve: number;
+  /** What a recorder run reserves: a recording can start only while `available` is at least this. */
+  recorderRunReserve: number;
   visitorRunsLeft: number;
   liveRuns: boolean;
   /** Next reset (00:00 UTC), epoch ms. */
@@ -137,6 +140,7 @@ export class MeterStore {
       spent: Math.round(spent * 10) / 10,
       available: Math.max(0, Math.floor(cfg.dailyCap - spent - this.outstanding(day, now))),
       runReserve: cfg.runReserve,
+      recorderRunReserve: cfg.recorderRunReserve,
       visitorRunsLeft: Math.max(0, cfg.visitorRunsPerDay - runs),
       liveRuns: cfg.liveRuns,
       resetsAt: nextReset(now),
@@ -170,7 +174,11 @@ export class MeterStore {
       return {
         ok: false,
         code: "daily_cap",
-        message: "Today's free AI allowance for live runs is used up. It resets at 00:00 UTC.",
+        // A recorder run reserves more than a visitor's, so it can be refused while the status
+        // still shows room for a visitor run: say which number was short.
+        message: opts.recorder
+          ? `A recorder run reserves ${reserve} neurons and ${status.available} are available today. The allowance resets at 00:00 UTC.`
+          : "Today's free AI allowance for live runs is used up. It resets at 00:00 UTC.",
       };
     }
     const expiresAt = now + cfg.runTtlMs;

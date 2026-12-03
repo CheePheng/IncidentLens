@@ -1,7 +1,7 @@
-import type { Finding } from "@incidentlens/agent";
+import type { Finding, ModelRetry } from "@incidentlens/agent";
 import { createContext, useContext, useMemo, useState } from "react";
 import { type DerivedRun, summarizeArgs, type TimelineItem } from "../lib/derive.js";
-import { duration } from "../lib/format.js";
+import { duration, int } from "../lib/format.js";
 import { plainStep } from "../lib/plain.js";
 import { Badge, cx, Mono, StatusIcon } from "./ui.js";
 
@@ -157,7 +157,44 @@ function Item({
           <StatusIcon status="ok" /> Wrote its report
         </p>
       );
+    case "retry":
+      return <RetryItem retry={item.retry} />;
   }
+}
+
+/**
+ * A model call that was sent again, in plain words: why, how long the first call took, and
+ * what it was charged, so a long pause in a replay has its explanation.
+ */
+export function RetryItem({ retry }: { retry: ModelRetry }) {
+  const took = duration(retry.duration_ms);
+  const what =
+    retry.reason === "timeout"
+      ? `The AI model didn't answer within ${took}, so this step was asked again.`
+      : retry.reason === "empty_reply"
+        ? "The AI model sent back an empty answer, so this step was asked again."
+        : `The call to the AI model failed after ${took}, so this step was asked again.`;
+  const neurons = typeof retry.neurons === "number" && retry.neurons > 0 ? retry.neurons : null;
+  return (
+    <div className="flex items-start gap-2 rounded-lg border border-warning/30 bg-warning/5 px-3 py-2 text-sm">
+      <StatusIcon status="warn" />
+      <div className="min-w-0">
+        <p>{what}</p>
+        {neurons !== null && (
+          <p className="text-xs text-ink-2">
+            {retry.estimated
+              ? `About ${int(neurons)} neurons were counted for the call that was given up on: it may still have run, so the allowance counts an estimate.`
+              : `${int(neurons)} neurons were counted for the call that was sent again.`}
+          </p>
+        )}
+        <TechnicalOnly>
+          <p className="break-words font-mono text-xs text-ink-3">
+            {retry.code ?? retry.reason}: {retry.message}
+          </p>
+        </TechnicalOnly>
+      </div>
+    </div>
+  );
 }
 
 function TechnicalOnly({ children }: { children: React.ReactNode }) {

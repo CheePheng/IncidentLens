@@ -5,6 +5,8 @@ import { stepShape } from "./shapes.js";
 const { pool, max, used } = POOLS["payment-service"];
 const NEW_MAX = 10;
 const PODS = 3;
+/** HikariCP connectionTimeout: how long a request waits for a connection before it fails. */
+const CONNECTION_TIMEOUT_MS = 3000;
 
 /**
  * A config change shrinks payment-service's database connection pool. Requests
@@ -56,7 +58,7 @@ export const checkoutLatency: ScenarioDef = {
       attributes: { "k8s.configmap.name": "payment-service-config", "config.revision": "38" },
       restartRolloutMinutes: 1.5,
       startupLogs: [
-        `HikariPool-1 - configuration: maximumPoolSize=${NEW_MAX} minimumIdle=${NEW_MAX} connectionTimeout=3000 idleTimeout=600000`,
+        `HikariPool-1 - configuration: maximumPoolSize=${NEW_MAX} minimumIdle=${NEW_MAX} connectionTimeout=${CONNECTION_TIMEOUT_MS} idleTimeout=600000`,
         "HikariPool-1 - Starting...",
         "HikariPool-1 - Start completed.",
       ],
@@ -71,13 +73,15 @@ export const checkoutLatency: ScenarioDef = {
       latency: { add: { median: 900, sigma: 0.5 } },
       error: {
         rate: 0.035,
-        message: "HikariPool-1 - Connection is not available, request timed out after 3000ms.",
+        message: `HikariPool-1 - Connection is not available, request timed out after ${CONNECTION_TIMEOUT_MS}ms.`,
         type: "java.sql.SQLTransientConnectionException",
+        // The request that fails waited for the whole timeout, not for the usual queueing delay.
+        timeoutMs: CONNECTION_TIMEOUT_MS,
       },
       logs: [
         {
           severity: "WARN",
-          message: `HikariPool-1 - Connection is not available, request timed out after 3000ms (total=${NEW_MAX}, active=${NEW_MAX}, idle=0, waiting={num:18-64})`,
+          message: `HikariPool-1 - Connection is not available, request timed out after ${CONNECTION_TIMEOUT_MS}ms (total=${NEW_MAX}, active=${NEW_MAX}, idle=0, waiting={num:18-64})`,
           onlyOnError: true,
         },
       ],

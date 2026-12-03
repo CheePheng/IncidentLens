@@ -545,17 +545,49 @@ function Traces({
   );
 }
 
-interface TraceSpan {
+export interface TraceSpan {
   depth: number;
   service: string;
   name: string;
   kind: string;
   offset_ms: number;
   duration_ms: number;
+  /** Time in the span itself, not in the calls it made (for a collapsed row, the first call's). */
+  self_ms?: number;
+  /**
+   * On the critical path. Kept as the tool gives it, but not used for color: the simulator
+   * makes every call after the previous one, so every span of a simulated trace is on it.
+   */
   critical_path?: boolean;
   status: string;
   status_message?: string;
   repeat?: number;
+}
+
+/**
+ * The waterfall rows of a trace, each colored by its share of the trace's own time: the time
+ * spent in the span itself, with a collapsed row counted once per repeat. That picks out where
+ * the time went, which the critical path cannot in a trace whose every span is on it.
+ */
+export function traceRows(spans: readonly TraceSpan[]): WaterfallRow[] {
+  const own = (s: TraceSpan) => Math.max(0, s.self_ms ?? 0) * (s.repeat ?? 1);
+  const total = spans.reduce((sum, s) => sum + own(s), 0);
+  return spans.map((s, i) => {
+    const share = total > 0 ? own(s) / total : 0;
+    const repeated = s.repeat && s.repeat > 1 ? ` over ${s.repeat} calls` : "";
+    return {
+      key: `${i}`,
+      depth: s.depth,
+      label: s.name,
+      sublabel: s.service,
+      offset: s.offset_ms,
+      duration: s.duration_ms,
+      status: s.status === "error" ? "error" : "ok",
+      tone: share >= 0.25 ? "share-high" : share >= 0.05 ? "share-mid" : "share-low",
+      detail: `${duration(own(s))} in the span itself${repeated}, ${pct(share, 0)} of the trace's own time${s.critical_path ? "; on the critical path" : ""}`,
+      ...(s.repeat ? { repeat: s.repeat } : {}),
+    };
+  });
 }
 
 function TraceView({ scenario, traceId }: { scenario: string; traceId: string }) {
@@ -568,18 +600,7 @@ function TraceView({ scenario, traceId }: { scenario: string; traceId: string })
     spans: TraceSpan[];
   }>(scenario, "get_trace", { trace_id: traceId });
   const [raw, setRaw] = useState(false);
-  const rows: WaterfallRow[] =
-    q.data?.spans.map((s, i) => ({
-      key: `${i}`,
-      depth: s.depth,
-      label: s.name,
-      sublabel: s.service,
-      offset: s.offset_ms,
-      duration: s.duration_ms,
-      status: s.status === "error" ? "error" : "ok",
-      tone: s.critical_path ? "critical" : "muted",
-      ...(s.repeat ? { repeat: s.repeat } : {}),
-    })) ?? [];
+  const rows = q.data ? traceRows(q.data.spans) : [];
   return (
     <Card className="p-4">
       <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
@@ -602,9 +623,11 @@ function TraceView({ scenario, traceId }: { scenario: string; traceId: string })
         <Waterfall
           rows={rows}
           total={q.data.duration_ms}
+          legendTitle="Share of the trace's time spent in the span itself:"
           legend={[
-            { label: "critical path", tone: "critical" },
-            { label: "other spans", tone: "muted" },
+            { label: "25% or more", tone: "share-high" },
+            { label: "5 to 25%", tone: "share-mid" },
+            { label: "under 5%", tone: "share-low" },
           ]}
         />
       )}

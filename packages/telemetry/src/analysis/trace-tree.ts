@@ -13,6 +13,11 @@ export interface TraceNode {
   selfTime: number;
   status: Span["status"];
   statusMessage?: string;
+  /**
+   * The span is one of those whose time made up the root's duration: the last call to finish,
+   * the calls made before it one after another, and the same inside each of them. Calls that
+   * ran beside a longer one are not.
+   */
   onCriticalPath: boolean;
   /** >1 when consecutive identical sibling calls were collapsed into this node. */
   repeat: number;
@@ -52,6 +57,14 @@ const INTERESTING_ATTRIBUTES = [
 ];
 
 /**
+ * Two calls made one after the other touch: the second starts when the first ends. Timestamps are
+ * epoch milliseconds in floating point, which hold about a quarter of a microsecond at today's
+ * dates, so "start + duration" of the first can land a step after the start of the second. One
+ * microsecond of overlap still counts as one after the other.
+ */
+const TOUCHING_MS = 0.001;
+
+/**
  * Builds a readable tree for a trace: computes self time, marks the critical
  * path and collapses runs of identical sibling calls (e.g. N+1 queries).
  */
@@ -76,21 +89,37 @@ export function summarizeTrace(
   const root = roots[0]!;
   const traceStart = Math.min(...spans.map((s) => s.start));
 
-  // Critical path: from each node follow the child that finishes last.
+  // Critical path: the spans whose time made up the root's duration. Each span is walked
+  // backwards from its end: the child that finished last, then the child that finished last
+  // before that one started, and so on, and the same inside every child taken. Following only
+  // the child that finishes last would skip every call made before it, however long it took.
   const critical = new Set<string>();
-  let cursor: Span | undefined = root;
-  while (cursor) {
-    critical.add(cursor.spanId);
-    const kids: Span[] = children.get(cursor.spanId) ?? [];
-    cursor = kids.reduce<Span | undefined>(
-      (best, k) => (!best || k.start + k.duration > best.start + best.duration ? k : best),
-      undefined,
-    );
-  }
+  const markCritical = (span: Span, until: number) => {
+    // A span id met again on the way down (ids that repeat in a trace can make a loop) ends it.
+    if (critical.has(span.spanId)) return;
+    critical.add(span.spanId);
+    // A child counts up to where its parent stopped waiting: a call that outlives its caller (the
+    // caller timed out) is on the path until then, and one that starts after it is not.
+    const kids = (children.get(span.spanId) ?? [])
+      .filter((k) => k.start < until)
+      .map((k) => ({ span: k, end: Math.min(k.start + k.duration, until) }))
+      .sort((a, b) => b.end - a.end || a.span.start - b.span.start);
+    let before = until;
+    for (const k of kids) {
+      // Calls made back to back touch, so "ended by then" includes ending at that moment, and a
+      // little after it: a start plus a duration can land a rounding step past the next start.
+      if (k.end > before + TOUCHING_MS) continue; // ran beside a call already on the path
+      markCritical(k.span, k.end);
+      before = k.span.start;
+    }
+  };
+  markCritical(root, root.start + root.duration);
 
   const nodes: TraceNode[] = [];
   let truncated = false;
-  const visit = (span: Span, depth: number, repeat: number) => {
+  /** Ids of the spans from the root down to the one being visited. */
+  const above = new Set<string>();
+  const visit = (span: Span, depth: number, repeat: number, onCriticalPath: boolean) => {
     if (nodes.length >= maxNodes) {
       truncated = true;
       return;
@@ -112,7 +141,7 @@ export function summarizeTrace(
       duration: round(span.duration, 1),
       selfTime: round(Math.max(0, span.duration - childTime), 1),
       status: span.status,
-      onCriticalPath: critical.has(span.spanId),
+      onCriticalPath,
       repeat,
       attributes,
     };
@@ -121,6 +150,10 @@ export function summarizeTrace(
       node.events = span.events.map((e) => ({ name: e.name, attributes: e.attributes }));
     }
     nodes.push(node);
+    // A span whose id is already above it (ids that repeat in a trace) would lead round in a
+    // loop: what is below it has been shown.
+    if (above.has(span.spanId)) return;
+    above.add(span.spanId);
 
     // Collapse consecutive siblings with the same service+name and no children.
     for (let i = 0; i < kids.length; ) {
@@ -137,11 +170,16 @@ export function summarizeTrace(
           j++;
         }
       }
-      visit(k, depth + 1, j - i);
+      // The row stands for the whole run kids[i..j): it is on the path when any of them is, not
+      // only the first (of three overlapping retries, the last to finish is the one on the path).
+      let runOnPath = false;
+      for (let n = i; n < j; n++) runOnPath ||= critical.has(kids[n]!.spanId);
+      visit(k, depth + 1, j - i, runOnPath);
       i = j;
     }
+    above.delete(span.spanId);
   };
-  for (const r of roots) visit(r, 0, 1);
+  for (const r of roots) visit(r, 0, 1, critical.has(r.spanId));
 
   return {
     traceId,

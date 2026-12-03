@@ -9,9 +9,11 @@ import type {
 import { EvidenceLedger, type Finding, type LedgerState, type ToolCallRecord } from "./evidence.js";
 import {
   addUsage,
+  failedTurnOf,
   type MessageParam,
   type ModelClient,
   type ModelResponse,
+  type ModelRetry,
   promptTokens,
   type TokenUsage,
   type ToolParam,
@@ -36,6 +38,7 @@ import {
   citedFindingIds,
   finalizeReport,
   type InvestigationReport,
+  normalizeReport,
   ReportSchema,
 } from "./report.js";
 import {
@@ -59,6 +62,13 @@ export interface Budgets {
   maxCostUsd: number;
   /** Stops before starting a turn once Workers AI neurons reach this. */
   maxNeurons: number;
+  /**
+   * The neurons the gateway reserved for the run. It refuses a model call whose estimate would
+   * take the run past them, and a refused call fails the run. So the loop stops before such a
+   * call, with the run incomplete, when the model client can estimate it (`estimateTurn`).
+   * Unset: no reservation.
+   */
+  neuronReservation?: number;
   maxWallMs: number;
   /** Start a new session from a summary when a turn's prompt exceeds this many tokens. */
   compactAtPromptTokens: number;
@@ -73,7 +83,7 @@ export interface Budgets {
   finishNearLimit: boolean;
   /**
    * Before the first turn, run the two checks every investigation starts with (anomalies by
-   * service, changes in the last hour) and hand their results to the model with citable call
+   * operation, changes in the last hour) and hand their results to the model with citable call
    * ids. Small models otherwise spend a third of their turns getting there. Off by default.
    */
   prefetchOverview: boolean;
@@ -275,23 +285,42 @@ export async function runInvestigation(opts: RunOptions): Promise<InvestigationR
 
   emit({ type: "started", provider: model.provider, model: model.model, resumed });
 
-  const accountUsage = (turn: number, response: ModelResponse) => {
-    const cost = costOf(response.model, response.usage);
-    state.usage = addUsage(state.usage, response.usage);
+  /** Reports the calls of a turn that were sent again: timed out, failed or came back empty. */
+  const reportRetries = (turn: number, retries: readonly ModelRetry[] | undefined) => {
+    for (const retry of retries ?? []) emit({ type: "model_retry", turn, ...retry });
+  };
+
+  /**
+   * Adds what a turn consumed to the run's totals: its reply's usage, or what its calls used
+   * before the turn failed.
+   */
+  const accountUsage = (
+    turn: number,
+    spent: {
+      model: string;
+      usage: TokenUsage;
+      neurons?: number | undefined;
+      /** The neurons include an estimate for a call that was given up on. */
+      estimated?: boolean | undefined;
+    },
+  ) => {
+    const cost = costOf(spent.model, spent.usage);
+    state.usage = addUsage(state.usage, spent.usage);
     state.costUsd += cost.usd;
-    if (!cost.complete) state.costComplete = false;
-    state.lastPromptTokens = promptTokens(response.usage);
+    // A call that was given up on reported no tokens, so its cost is not in the total.
+    if (!cost.complete || spent.estimated) state.costComplete = false;
+    state.lastPromptTokens = promptTokens(spent.usage);
     const body: InvestigationEventBody = {
       type: "usage",
       turn,
-      model: response.model,
-      usage: response.usage,
+      model: spent.model,
+      usage: spent.usage,
       cost_usd: cost.usd,
       total_cost_usd: state.costUsd,
     };
-    if (response.neurons !== undefined) {
-      state.neurons = (state.neurons ?? 0) + response.neurons;
-      body.neurons = response.neurons;
+    if (spent.neurons !== undefined) {
+      state.neurons = (state.neurons ?? 0) + spent.neurons;
+      body.neurons = spent.neurons;
       body.total_neurons = state.neurons;
     }
     emit(body);
@@ -386,35 +415,43 @@ export async function runInvestigation(opts: RunOptions): Promise<InvestigationR
       }
       case "submit_report": {
         if (state.report) return result(use, "A report was already accepted.");
-        const parsed = ReportSchema.safeParse(use.input);
-        const issues: string[] = [];
-        if (!parsed.success) issues.push(z.prettifyError(parsed.error));
-        else {
-          const r = parsed.data;
-          if (r.root_cause.finding_ids.length === 0) {
-            issues.push("root_cause.finding_ids must cite at least one verified finding.");
-          }
-          for (const id of new Set(citedFindingIds(r))) {
-            const f = ledger.getFinding(id);
-            if (!f) issues.push(`Finding ${id} does not exist.`);
-            else if (!f.verified) issues.push(`Finding ${id} is not verified and cannot be cited.`);
-          }
-          const change = r.root_cause.triggering_change_id;
-          if (change && !ledger.seenInOutputs(change)) {
-            issues.push(
-              `Change id "${change}" does not appear in any tool result. Use an id from list_changes, or null.`,
-            );
-          }
-        }
-        if (issues.length > 0 || !parsed.success) {
+        const reject = (issues: string[]) => {
           emit({ type: "report_rejected", turn, issues });
           return result(
             use,
             `Report rejected. Fix these issues and submit again:\n- ${issues.join("\n- ")}`,
             true,
           );
+        };
+        const parsed = ReportSchema.safeParse(use.input);
+        if (!parsed.success) return reject([z.prettifyError(parsed.error)]);
+        // "No triggering change" often arrives as the word "null" or "none", or as an empty
+        // string, where the schema asks for a JSON null. The report is stored with what that
+        // means, null, and the word is not looked up as a change id.
+        const r = normalizeReport(parsed.data);
+        const issues: string[] = [];
+        if (r.root_cause.finding_ids.length === 0) {
+          issues.push("root_cause.finding_ids must cite at least one verified finding.");
         }
-        state.report = finalizeReport(parsed.data);
+        for (const id of new Set(citedFindingIds(r))) {
+          const f = ledger.getFinding(id);
+          if (!f) issues.push(`Finding ${id} does not exist.`);
+          else if (!f.verified) issues.push(`Finding ${id} is not verified and cannot be cited.`);
+        }
+        const change = r.root_cause.triggering_change_id;
+        if (change && !ledger.seenInOutputs(change)) {
+          issues.push(
+            `Change id "${change}" does not appear in any tool result. Use an id from list_changes, or null.`,
+          );
+        } else if (change && !ledger.isChangeId(change)) {
+          // "9810", or the migration id in a change's record: it names the change, but the
+          // report is scored and shown by the change's own id.
+          issues.push(
+            `"${change}" is not the id of a change. Use the "id" field of a change from list_changes, or null.`,
+          );
+        }
+        if (issues.length > 0) return reject(issues);
+        state.report = finalizeReport(r);
         emit({ type: "report_submitted", turn, report: state.report });
         return result(use, "Report accepted. The investigation is complete.");
       }
@@ -516,8 +553,10 @@ export async function runInvestigation(opts: RunOptions): Promise<InvestigationR
     const minutesAgo = (m: number) => new Date(opts.brief.now - m * 60_000).toISOString();
     // Anomalies in the last half hour against the hour before it (the tool's defaults; a longer
     // window can leave no telemetry to compare with), and every change in the last hour.
+    // Request signals are grouped by operation, which is also the tool's default: grouped by
+    // service, one busy route's normal tail hides a rise on the others, the alerted one included.
     const checks: [string, Record<string, unknown>][] = [
-      ["find_anomalies", { start: minutesAgo(30), end, group_by: "service" }],
+      ["find_anomalies", { start: minutesAgo(30), end, group_by: "operation" }],
       ["list_changes", { start: minutesAgo(60), end }],
     ];
     const parts: string[] = [];
@@ -563,6 +602,23 @@ export async function runInvestigation(opts: RunOptions): Promise<InvestigationR
       break;
     }
     if (state.lastPromptTokens >= budgets.compactAtPromptTokens) compact();
+    // Below maxNeurons, a late turn's request can still be estimated past the reservation (the
+    // estimate counts the whole reply): the gateway would refuse it and fail the run. Stop first.
+    if (budgets.neuronReservation !== undefined && model.estimateTurn) {
+      const used = state.neurons ?? 0;
+      const next = model.estimateTurn({
+        system,
+        tools: toolsFor(state.turns + 1),
+        messages: state.messages,
+      });
+      if (used + next > budgets.neuronReservation) {
+        finish(
+          "incomplete",
+          `neuron budget exhausted (${Math.round(used)} of ${budgets.neuronReservation} reserved, too few for another model call) without a report`,
+        );
+        break;
+      }
+    }
 
     state.turns++;
     const turn = state.turns;
@@ -588,7 +644,16 @@ export async function runInvestigation(opts: RunOptions): Promise<InvestigationR
       );
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
-      tracer.end(chat, {}, message);
+      // The turn's calls may have cost something before it failed: the gateway charges its
+      // estimate for a call that timed out. Count that, and keep the retries in the events.
+      const spent = failedTurnOf(err);
+      if (spent) {
+        reportRetries(turn, spent.retries);
+        if (promptTokens(spent.usage) + spent.usage.output_tokens + (spent.neurons ?? 0) > 0) {
+          accountUsage(turn, { model: model.model, ...spent });
+        }
+      }
+      tracer.end(chat, retryAttributes(spent?.retries), message);
       finish(opts.signal?.aborted ? "incomplete" : "failed", `model call failed: ${message}`);
       break;
     }
@@ -599,8 +664,15 @@ export async function runInvestigation(opts: RunOptions): Promise<InvestigationR
       "gen_ai.usage.output_tokens": response.usage.output_tokens,
       "gen_ai.usage.cache_read.input_tokens": response.usage.cache_read_input_tokens,
       "gen_ai.usage.cache_creation.input_tokens": response.usage.cache_creation_input_tokens,
+      ...retryAttributes(response.retries),
     });
-    accountUsage(turn, response);
+    reportRetries(turn, response.retries);
+    accountUsage(turn, {
+      model: response.model,
+      usage: response.usage,
+      neurons: response.neurons,
+      estimated: response.retries?.some((r) => r.estimated),
+    });
     state.messages.push({ role: "assistant", content: response.content });
     for (const block of response.content) {
       if (block.type === "text" && block.text.trim())
@@ -729,6 +801,17 @@ function nearLimit(state: InvestigationState, budgets: Budgets): boolean {
 
 function textBlockParam(text: string) {
   return { type: "text" as const, text };
+}
+
+/** Span attributes for a model call that took more than one try. */
+function retryAttributes(
+  retries: readonly ModelRetry[] | undefined,
+): Record<string, number | string[]> {
+  if (!retries || retries.length === 0) return {};
+  return {
+    "incidentlens.model.retries": retries.length,
+    "incidentlens.model.retry_reasons": retries.map((r) => r.reason),
+  };
 }
 
 function parseError(text: string): { code?: string; transient?: boolean } | undefined {

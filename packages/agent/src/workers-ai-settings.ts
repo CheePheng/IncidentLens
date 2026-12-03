@@ -13,13 +13,19 @@ export const WORKERS_AI_RUN = {
   maxOutputChars: 4000,
   keepRecentToolResults: 3,
   maxOutputTokens: 1500,
-  /** Leaves room under the gateway reservation for the last call's estimate. */
+  /**
+   * Leaves room under the gateway reservation for the last calls' estimates. A late request can
+   * still be estimated above it (141 to 145 neurons were measured once the tools close), so the
+   * loop also stops before a call whose estimate would pass the reservation (`neuronReservation`):
+   * the run then ends incomplete instead of failing on the gateway's refusal.
+   */
   reserveMargin: 140,
   budgets(reservedNeurons: number): Partial<Budgets> {
     return {
       maxTurns: 12,
       maxToolCalls: 16,
       maxNeurons: Math.max(0, reservedNeurons - this.reserveMargin),
+      neuronReservation: reservedNeurons,
       maxWallMs: 10 * 60_000,
       // On the first real run (2026-11-26) Gemma explored past the wrap-up note until the turn limit.
       finishNearLimit: true,

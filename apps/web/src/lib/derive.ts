@@ -9,6 +9,7 @@ import type {
   InvestigationEvent,
   InvestigationReport,
   InvestigationStatus,
+  ModelRetry,
   Plan,
 } from "@incidentlens/agent";
 
@@ -33,7 +34,9 @@ export type TimelineItem =
   | { kind: "plan"; key: string; plan: Plan }
   | { kind: "finding"; key: string; finding: Finding }
   | { kind: "rejected"; key: string; issues: string[] }
-  | { kind: "report"; key: string };
+  | { kind: "report"; key: string }
+  /** A model call of this step timed out, failed or came back empty, and was sent again. */
+  | { kind: "retry"; key: string; retry: ModelRetry };
 
 export interface TurnView {
   turn: number;
@@ -158,6 +161,11 @@ export function deriveRun(events: readonly InvestigationEvent[]): DerivedRun {
         out.report = e.report;
         push({ kind: "report", key });
         break;
+      case "model_retry": {
+        const { type: _type, turn: _turn, seq: _seq, time: _time, ...retry } = e;
+        push({ kind: "retry", key, retry });
+        break;
+      }
       case "usage":
         out.totals.inputTokens +=
           e.usage.input_tokens +

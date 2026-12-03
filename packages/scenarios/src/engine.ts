@@ -615,6 +615,7 @@ class Simulation {
     const faults = this.matchFaults(start, { ...caller, peer: call.peer, attributes });
     let duration = this.rng.logNormal(call.latency.median, call.latency.sigma);
     let error: OpError | undefined;
+    let timedOutAfter: number | undefined;
     for (const { fault, strength } of faults) {
       if (fault.latency?.multiplier) duration *= 1 + (fault.latency.multiplier - 1) * strength;
       if (fault.latency?.add)
@@ -626,8 +627,12 @@ class Simulation {
           type: fault.error.type,
           httpStatus: fault.error.httpStatus ?? 500,
         };
+        timedOutAfter = fault.error.timeoutMs;
       }
     }
+    // A call that fails with a timeout waited for the whole timeout. Only the
+    // duration changes: the random draws above are the same either way.
+    if (timedOutAfter !== undefined) duration = timedOutAfter;
     const spanId = this.rng.hex(16);
     const end = start + duration;
     const span: Span = {
@@ -683,6 +688,7 @@ class Simulation {
       const faults = this.matchFaults(cursor, { ...caller, peer: call.host, attributes });
       let duration = this.rng.logNormal(call.latency.median, call.latency.sigma);
       let error: OpError | undefined;
+      let timedOutAfter: number | undefined;
       for (const { fault, strength } of faults) {
         if (fault.latency?.multiplier) duration *= 1 + (fault.latency.multiplier - 1) * strength;
         if (fault.latency?.add)
@@ -694,8 +700,12 @@ class Simulation {
             type: fault.error.type,
             httpStatus: fault.error.httpStatus ?? 500,
           };
+          timedOutAfter = fault.error.timeoutMs;
         }
       }
+      // As in callDb: a timeout error lasts the timeout. The caller's own
+      // timeout below still wins when it is shorter.
+      if (timedOutAfter !== undefined) duration = timedOutAfter;
       if (call.timeoutMs && duration > call.timeoutMs) {
         duration = call.timeoutMs;
         error = {

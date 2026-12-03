@@ -76,7 +76,9 @@ export const apiLatencyBroad: ScenarioDef = {
   groundTruth: {
     component: ZONE,
     acceptableComponents: [ZONE, "nightly-export", "analytics/nightly-export", "np-general"],
-    categories: ["infrastructure_failure"],
+    // The mechanism is CPU saturation from a noisy neighbour, which reads as either category:
+    // the shared nodes failed the pods on them, or the pods ran out of CPU.
+    categories: ["infrastructure_failure", "resource_exhaustion"],
     triggeringChangeId: "chg-9301",
     description:
       "Job chg-9301 from CronJob analytics/nightly-export was scheduled onto the shared node pool np-general in us-east-1c and saturated the nodes' CPU. Every pod in that zone (one replica of each 3-replica service) slowed down about 4x, which raised p95 latency across many routes.",

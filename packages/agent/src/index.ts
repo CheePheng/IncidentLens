@@ -56,6 +56,7 @@ export {
   WRAP_UP_MESSAGE,
 } from "./prompts.js";
 export {
+  type HarnessVersion,
   isRunRecording,
   RECORDING_FORMAT,
   type RecordedResult,
@@ -66,6 +67,8 @@ export {
   citedFindingIds,
   finalizeReport,
   type InvestigationReport,
+  normalizeChangeId,
+  normalizeReport,
   type RemediationProposal,
   type ReportInput,
   ReportSchema,

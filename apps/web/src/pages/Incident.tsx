@@ -27,7 +27,7 @@ import {
 import { deriveRun } from "../lib/derive.js";
 import { compact, dateTimeUtc, duration, int, timeUtc } from "../lib/format.js";
 import { PLAIN, plainTitle } from "../lib/plain.js";
-import { recordingsFor } from "../lib/recordings.js";
+import { harnessVersion, recordingsFor } from "../lib/recordings.js";
 import { useReplay } from "../lib/replay.js";
 import { Link } from "../lib/router.js";
 
@@ -518,7 +518,7 @@ function RunDetails({
     a.click();
     URL.revokeObjectURL(url);
   };
-  const rows: [string, string][] = [
+  const rows: [string, React.ReactNode][] = [
     ["Run by", baseline ? "Fixed rules (no AI)" : (recording?.agent.label ?? "Gemma 4 26B")],
     ["Outcome", run.status ? statusLabel(run.status) : "In progress"],
     ["Steps", String(run.totals.turns)],
@@ -537,6 +537,20 @@ function RunDetails({
     rows.push([
       "Reserved",
       `${int(state.meter.spent)} of ${int(state.meter.reserved)} neurons used`,
+    ]);
+  }
+  // A recorded AI run says which harness made it (the fixed-rules run is made in the browser).
+  if (state.kind === "replay" && state.recording.agent.provider !== "incidentlens.baseline") {
+    const harness = harnessVersion(state.recording);
+    rows.push([
+      "Harness commit",
+      <span
+        key="harness"
+        className={cx("font-mono", harness.marked && "text-warning")}
+        title={harness.title}
+      >
+        {harness.text}
+      </span>,
     ]);
   }
   return (

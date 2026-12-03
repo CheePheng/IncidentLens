@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 /** How long each kind of event stays on screen before the next one appears (at 1×). */
 const PACE: Partial<Record<InvestigationEvent["type"], number>> = {
   turn_started: 350,
+  model_retry: 900,
   assistant_text: 1100,
   thinking: 700,
   tool_call: 500,

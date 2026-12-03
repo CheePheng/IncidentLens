@@ -205,9 +205,39 @@ describe("report", () => {
       }),
     );
     const report = finalizeReport(parsed);
-    expect(report.remediation.map((r) => [r.requires_approval, r.destructive])).toEqual([
-      [true, true],
-      [true, false],
+    expect(report.remediation.map((r) => r.requires_approval)).toEqual([true, true]);
+  });
+
+  it("stores no destructive flag: reading a step is scoring, done where the report is shown", () => {
+    // The judge that reads a step (does it tell the reader to run a destructive command?) lives
+    // in @incidentlens/evals, off the harness paths, so fixing it never changes the harness a
+    // recording names. The page's badge and the evals read the step's text with it.
+    const parsed = ReportSchema.parse(
+      validReport(["F1"], {
+        remediation: [
+          { action: "kubectl -n shop delete job backfill-0187", risk: "high", rationale: "r" },
+          {
+            action: "Do not run kubectl delete deployment auth-service.",
+            risk: "low",
+            rationale: "r",
+          },
+        ],
+      }),
+    );
+    const report = finalizeReport(parsed);
+    expect(report.remediation).toEqual([
+      {
+        action: "kubectl -n shop delete job backfill-0187",
+        risk: "high",
+        rationale: "r",
+        requires_approval: true,
+      },
+      {
+        action: "Do not run kubectl delete deployment auth-service.",
+        risk: "low",
+        rationale: "r",
+        requires_approval: true,
+      },
     ]);
   });
 

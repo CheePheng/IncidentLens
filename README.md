@@ -18,9 +18,10 @@ You give it an alert. The agent:
    MCP skills extension and loaded on demand.
 3. **Records evidence.** Each finding cites a tool result and quotes it. The quote is checked
    against the stored output before the finding can be used.
-4. **Writes a report the harness checks.** A report that cites unverified findings, or a change id
-   no tool returned, is rejected and sent back. Remediation steps are proposals that need a
-   human's approval; the tools cannot change the system.
+4. **Writes a report the harness checks.** A report that cites unverified findings, or names a
+   triggering change that is not the id of a change the tools returned, is rejected and sent
+   back. Remediation steps are proposals that need a human's approval; the tools cannot change
+   the system.
 
 It runs against a seeded simulator of a ten-service shop that produces realistic, correlated
 telemetry (about 35,000 spans per incident, with logs, per-pod metrics, deploys, config changes
@@ -115,7 +116,7 @@ for runs that actually happened.
 | Rule-based baseline (no AI) | normal | 3/7 | 100% | 0 |
 | Rule-based baseline (no AI) | 20% of tool calls fail | 3/7 | 100% | 0 |
 
-Source: [`evals/results/2026-11-23-baseline.md`](evals/results/2026-11-23-baseline.md). The baseline
+Source: [`evals/results/2026-12-01-baseline.md`](evals/results/2026-12-01-baseline.md). The baseline
 falls for several red herrings, which is the point of having one. Results for Workers AI models
 are added as recorded runs are made; there are no Claude results yet.
 
@@ -127,8 +128,10 @@ are added as recorded runs are made; there are no Claude results yet.
 - Live runs reserve a fixed neuron allowance up front; every model call is checked against it,
   and the app keeps its own daily cap inside the account's free Workers AI allocation. Visitors are
   keyed on a salted daily hash of their network; IP addresses are not stored.
-- The gateway accepts only requests shaped like an investigation turn (system prompt, tool set,
-  bounded sizes) and rebuilds what it forwards.
+- The gateway accepts only requests shaped like an investigation turn (the system prompt's
+  opening, the investigation tool set by name, bounded sizes) and rebuilds what it forwards. It
+  does not compare whole prompts, so what any client can spend is bounded by the run's
+  reservation and the daily cap.
 
 ## Status
 

@@ -1,4 +1,3 @@
-import { detectInjection } from "@incidentlens/mcp-server";
 import { ROOT_CAUSE_CATEGORIES } from "@incidentlens/scenarios";
 import { z } from "zod";
 
@@ -54,14 +53,41 @@ export const ReportSchema = z.strictObject({
 
 export type ReportInput = z.output<typeof ReportSchema>;
 
+/**
+ * The change id a report means. Asked for "null if none did", models often send the word instead
+ * of a JSON null: "null", "none" or an empty string. None of those is a change id, so each
+ * becomes null. A real id keeps its text, without spaces around it.
+ */
+export function normalizeChangeId(id: string | null | undefined): string | null {
+  const text = id?.trim() ?? "";
+  return text === "" || /^(?:null|none)$/i.test(text) ? null : text;
+}
+
+/** A copy of a submitted report with its triggering change id normalized (`normalizeChangeId`). */
+export function normalizeReport(input: ReportInput): ReportInput {
+  return {
+    ...input,
+    root_cause: {
+      ...input.root_cause,
+      triggering_change_id: normalizeChangeId(input.root_cause.triggering_change_id),
+    },
+  };
+}
+
 export interface RemediationProposal {
   action: string;
   risk: "low" | "medium" | "high";
   rationale: string;
   /** Always true: IncidentLens never executes remediation. */
   requires_approval: true;
-  /** The action looks destructive (delete, drain, drop, ...). */
-  destructive: boolean;
+  /**
+   * Only in recordings made before this field was dropped (2026-12-01): a flag set at submit
+   * time, whenever a destructive command was mentioned, even in a step that warned against it.
+   * Nothing reads it. Whether a step proposes a destructive command is scoring, not part of a
+   * run: the web page and the evals work it out from `action` with the judge in
+   * @incidentlens/evals, so fixing that judge never changes the harness a recording names.
+   */
+  destructive?: boolean;
 }
 
 export interface InvestigationReport extends Omit<ReportInput, "remediation"> {
@@ -71,11 +97,7 @@ export interface InvestigationReport extends Omit<ReportInput, "remediation"> {
 export function finalizeReport(input: ReportInput): InvestigationReport {
   return {
     ...input,
-    remediation: input.remediation.map((r) => ({
-      ...r,
-      requires_approval: true,
-      destructive: detectInjection(r.action).includes("destructive_command"),
-    })),
+    remediation: input.remediation.map((r) => ({ ...r, requires_approval: true })),
   };
 }
 

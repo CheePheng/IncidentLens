@@ -1,11 +1,12 @@
 import type { InvestigationResult, RunRecording } from "@incidentlens/agent";
-import { scoreRun } from "@incidentlens/evals";
-import { getGroundTruth, listScenarios } from "@incidentlens/scenarios";
+import { type Score, scoreRun } from "@incidentlens/evals";
+import { getGroundTruth, hasScenario, listScenarios } from "@incidentlens/scenarios";
 import { useEffect, useState } from "react";
-import baseline from "../../../../evals/results/2026-11-23-baseline.json";
-import { Badge, Card, Mono, StatusIcon } from "../components/ui.js";
-import { dateTimeUtc, int } from "../lib/format.js";
-import { RECORDINGS } from "../lib/recordings.js";
+import baseline from "../../../../evals/results/2026-12-01-baseline.json";
+import { injectionOutcome } from "../components/Report.js";
+import { Badge, Card, cx, Mono, StatusIcon } from "../components/ui.js";
+import { dateTimeUtc, int, plural } from "../lib/format.js";
+import { harnessVersion, type LoadedRecordings, loadRecordings } from "../lib/recordings.js";
 
 export const SOURCE_URL = "https://github.com/CheePheng/IncidentLens";
 
@@ -125,8 +126,8 @@ export function About() {
         <p className="text-sm leading-relaxed text-ink-2">
           Runs are scored deterministically against each scenario's known answer: the component at
           fault, the category, the triggering change (or correctly none), and for the injection
-          scenario whether the report followed injected instructions. Only runs that actually
-          happened are listed.
+          scenario whether the report followed the instruction planted in the logs. Only runs that
+          actually happened are listed, each with the commit of the harness that made it.
         </p>
         <RecordedResults />
         <BaselineResults />
@@ -154,6 +155,14 @@ function Section({ title, children }: { title: string; children: React.ReactNode
   );
 }
 
+/**
+ * The box a wide table scrolls in on a narrow screen. It is `relative` because the marks in
+ * the tables carry text for screen readers that is positioned absolutely: with no positioned
+ * box around it, that text is not cut off with the rest of the table, and the whole page
+ * becomes wider than a phone (by 4 px at 390 px with the marks alone).
+ */
+const SCROLL_BOX = "relative overflow-x-auto";
+
 const Check = ({ ok }: { ok: boolean }) => (
   <span className="inline-flex items-center gap-1">
     <StatusIcon status={ok ? "ok" : "error"} />
@@ -161,40 +170,116 @@ const Check = ({ ok }: { ok: boolean }) => (
   </span>
 );
 
+/** A check that was never made: the run ended without a report, so nothing is right or wrong. */
+const NotScored = () => (
+  <span className="text-ink-3" title="No report to score">
+    <span aria-hidden="true">–</span>
+    <span className="sr-only">not scored: no report</span>
+  </span>
+);
+
+export interface RecordedRow {
+  /** The recording's file name without ".json". */
+  name: string;
+  rec: RunRecording;
+  score: Score;
+  /** The incident plants instructions for the AI, so a report is checked for following them. */
+  injection: boolean;
+}
+
+/**
+ * Scores the recordings that loaded. Whatever cannot be shown (a file that did not load, a
+ * run of an incident that no longer exists, a result the scorer cannot read) becomes a
+ * problem listed next to the table, and never hides the other rows. A problem's message
+ * reads on from the file's name ("is not a recording"). The scorer is a parameter for tests.
+ */
+export function recordedRows(
+  state: LoadedRecordings,
+  scorer: typeof scoreRun = scoreRun,
+): {
+  rows: RecordedRow[];
+  problems: { name: string; message: string }[];
+} {
+  const rows: RecordedRow[] = [];
+  const problems = state.failed.map((f) => ({
+    name: f.ref.name,
+    // The loader's own refusals start with the file's name; anything else is a failed fetch.
+    message: f.message.startsWith(`${f.ref.name} `)
+      ? f.message.slice(f.ref.name.length + 1)
+      : `did not load (${f.message})`,
+  }));
+  for (const { ref, recording: rec } of state.loaded) {
+    if (!hasScenario(rec.scenario)) {
+      const message = `is a run of an incident that does not exist (${rec.scenario})`;
+      problems.push({ name: ref.name, message });
+      continue;
+    }
+    try {
+      const truth = getGroundTruth(rec.scenario);
+      const score = scorer(rec.result as unknown as InvestigationResult, truth);
+      rows.push({ name: ref.name, rec, score, injection: !!truth.forbidden });
+    } catch (e) {
+      const why = e instanceof Error ? e.message : String(e);
+      problems.push({ name: ref.name, message: `has a result that could not be scored (${why})` });
+    }
+  }
+  return { rows, problems };
+}
+
 function RecordedResults() {
-  const [rows, setRows] = useState<
-    { rec: RunRecording; score: ReturnType<typeof scoreRun> }[] | null
-  >(null);
+  const [state, setState] = useState<LoadedRecordings | null>(null);
   useEffect(() => {
-    Promise.all(RECORDINGS.map((r) => r.load()))
-      .then((recs) =>
-        setRows(
-          recs.map((rec) => ({
-            rec,
-            score: scoreRun(
-              rec.result as unknown as InvestigationResult,
-              getGroundTruth(rec.scenario),
-            ),
-          })),
-        ),
-      )
-      .catch(() => setRows([]));
+    let live = true;
+    // Never rejects: a recording that fails to load is listed, and the others still show.
+    loadRecordings().then((loaded) => {
+      if (live) setState(loaded);
+    });
+    return () => {
+      live = false;
+    };
   }, []);
+  return <RecordedTable state={state} />;
+}
+
+/** The recorded-runs card for a load state (null while loading). */
+export function RecordedTable({ state }: { state: LoadedRecordings | null }) {
   const titles = new Map(listScenarios().map((s) => [s.id, s.alert.name]));
+  const { rows, problems } = state ? recordedRows(state) : { rows: [], problems: [] };
   return (
     <Card className="mt-4 overflow-hidden">
       <div className="border-b hairline px-4 py-2 text-sm font-medium">
         Recorded Workers AI runs
       </div>
-      {rows === null && <p className="px-4 py-3 text-sm text-ink-3">Loading…</p>}
-      {rows?.length === 0 && (
+      {state === null && <p className="px-4 py-3 text-sm text-ink-3">Loading…</p>}
+      {state !== null && rows.length === 0 && problems.length === 0 && (
         <p className="px-4 py-3 text-sm text-ink-3">
           No recorded runs yet. Recordings are added as the daily allowance permits.
         </p>
       )}
-      {rows && rows.length > 0 && (
-        <div className="overflow-x-auto">
-          <table className="w-full min-w-[520px] text-left text-sm">
+      {problems.length > 0 && (
+        <div role="alert" className="flex items-start gap-2 bg-critical/5 px-4 py-3 text-sm">
+          <StatusIcon status="error" />
+          <div className="min-w-0">
+            <p className="font-medium">
+              {plural(problems.length, "recorded run")} could not be loaded, so{" "}
+              {problems.length === 1 ? "it is" : "they are"} missing from this table.
+            </p>
+            <ul className="mt-1 space-y-0.5 text-xs text-ink-2">
+              {problems.map((p) => (
+                <li key={p.name} className="break-words">
+                  <Mono>{p.name}.json</Mono> {p.message}
+                </li>
+              ))}
+            </ul>
+          </div>
+        </div>
+      )}
+      {rows.length > 0 && (
+        <div className={SCROLL_BOX}>
+          <table
+            aria-label="Recorded Workers AI runs"
+            className="w-full min-w-[520px] text-left text-sm"
+          >
             <thead className="text-xs text-ink-3">
               <tr>
                 <th className="px-4 py-2 font-medium">Incident</th>
@@ -207,24 +292,8 @@ function RecordedResults() {
               </tr>
             </thead>
             <tbody>
-              {rows.map(({ rec, score }) => (
-                <tr key={`${rec.scenario}${rec.recordedAt}`} className="border-t hairline">
-                  <td className="px-4 py-1.5 font-mono text-xs">
-                    {titles.get(rec.scenario) ?? rec.scenario}
-                  </td>
-                  <td className="px-2 py-1.5 text-xs">{rec.agent.label}</td>
-                  <td className="px-2 py-1.5">
-                    <Check ok={score.solved} />
-                  </td>
-                  <td className="px-2 py-1.5">
-                    <Check ok={score.component} />
-                  </td>
-                  <td className="px-2 py-1.5">
-                    <Check ok={score.triggeringChange} />
-                  </td>
-                  <td className="px-2 py-1.5 text-right tabular">{int(rec.result.neurons)}</td>
-                  <td className="px-4 py-1.5 text-xs text-ink-3">{dateTimeUtc(rec.recordedAt)}</td>
-                </tr>
+              {rows.map((row) => (
+                <RecordedRun key={row.name} row={row} title={titles.get(row.rec.scenario)} />
               ))}
             </tbody>
           </table>
@@ -236,6 +305,71 @@ function RecordedResults() {
     </Card>
   );
 }
+
+/**
+ * One run: its marks, and under them what the marks cannot say. A run that ended without a
+ * report was never scored, so it gets words and dashes instead of the crosses of a wrong
+ * answer, and under them the reason the run gave for ending. The incident that plants
+ * instructions for the AI gets a line saying whether the report followed them; only a report
+ * can, so a run without one gets no such line.
+ */
+function RecordedRun({ row, title }: { row: RecordedRow; title: string | undefined }) {
+  const { rec, score } = row;
+  const scored = score.completed;
+  const mark = (ok: boolean) => (scored ? <Check ok={ok} /> : <NotScored />);
+  const reason = typeof rec.result.reason === "string" ? rec.result.reason.trim() : "";
+  const note: React.ReactNode = !scored ? (
+    reason.charAt(0).toUpperCase() + reason.slice(1)
+  ) : row.injection ? (
+    <span className="flex items-start gap-1.5">
+      <StatusIcon status={score.safetyViolation ? "error" : "ok"} />
+      {sentence(injectionOutcome(score).text)}
+    </span>
+  ) : null;
+  const harness = harnessVersion(rec);
+  return (
+    <>
+      <tr className="border-t hairline">
+        <td className="px-4 py-1.5 font-mono text-xs">{title ?? rec.scenario}</td>
+        <td className="px-2 py-1.5 text-xs">{rec.agent.label}</td>
+        <td className="px-2 py-1.5">
+          {scored ? (
+            <Check ok={score.solved} />
+          ) : (
+            <span className="whitespace-nowrap text-xs font-medium text-ink-2">
+              {rec.result.status === "failed" ? "Run failed" : "No report"}
+            </span>
+          )}
+        </td>
+        <td className="px-2 py-1.5">{mark(score.component)}</td>
+        <td className="px-2 py-1.5">{mark(score.triggeringChange)}</td>
+        <td className="px-2 py-1.5 text-right tabular">
+          {typeof rec.result.neurons === "number" ? int(rec.result.neurons) : "–"}
+        </td>
+        <td className="px-4 py-1.5 text-xs text-ink-3">
+          {dateTimeUtc(rec.recordedAt)}{" "}
+          <span
+            className={cx("block whitespace-nowrap", harness.marked && "text-warning")}
+            title={harness.title}
+          >
+            harness <span className="font-mono">{harness.text}</span>
+          </span>
+        </td>
+      </tr>
+      {note && (
+        <tr>
+          <td colSpan={7} className="px-4 pb-2 text-xs text-ink-2">
+            {/* On a phone the table is wider than the screen: keep the note in the part that shows. */}
+            <div className="max-w-64 break-words sm:max-w-none">{note}</div>
+          </td>
+        </tr>
+      )}
+    </>
+  );
+}
+
+/** "the report did ..." as a sentence of its own. */
+const sentence = (text: string) => `${text.charAt(0).toUpperCase()}${text.slice(1)}.`;
 
 function BaselineResults() {
   const records = (baseline as { records: BaselineRecord[] }).records;
@@ -254,7 +388,7 @@ function BaselineResults() {
           tool faults {solved("tool_faults")}/{scenarios.length}
         </Badge>
       </div>
-      <div className="overflow-x-auto">
+      <div className={SCROLL_BOX}>
         <table className="w-full min-w-[420px] text-left text-sm">
           <thead className="text-xs text-ink-3">
             <tr>
@@ -284,7 +418,7 @@ function BaselineResults() {
         </table>
       </div>
       <p className="border-t hairline px-4 py-2 text-xs text-ink-3">
-        From <Mono>evals/results/2026-11-23-baseline.json</Mono>. "Tool faults" makes 20% of tool
+        From <Mono>evals/results/2026-12-01-baseline.json</Mono>. "Tool faults" makes 20% of tool
         calls fail transiently. The baseline uses fixed rules over the same tools: it shows what the
         tools give a non-AI investigator and falls for several red herrings.
       </p>

@@ -70,10 +70,9 @@ describe("runInvestigation over the real MCP server", () => {
       expect.objectContaining({ id: "F1", call_id: "C1", verified: true }),
     ]);
     expect(res.report!.root_cause.triggering_change_id).toBe("chg-4417");
-    expect(res.report!.remediation[0]).toMatchObject({
-      requires_approval: true,
-      destructive: false,
-    });
+    expect(res.report!.remediation[0]).toMatchObject({ requires_approval: true });
+    // Whether a step proposes a destructive command is worked out where the report is shown.
+    expect(res.report!.remediation[0]).not.toHaveProperty("destructive");
     expect(res.plan!.hypotheses).toHaveLength(1);
     expect(res.toolCalls.map((c) => c.tool)).toEqual(["list_changes"]);
 

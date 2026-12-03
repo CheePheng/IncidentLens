@@ -1,5 +1,5 @@
 import type { Finding } from "./evidence.js";
-import type { TokenUsage } from "./model.js";
+import type { ModelRetry, TokenUsage } from "./model.js";
 import type { InvestigationReport } from "./report.js";
 
 export interface Plan {
@@ -13,6 +13,11 @@ export type InvestigationStatus = "running" | "completed" | "incomplete" | "fail
 export type InvestigationEventBody =
   | { type: "started"; provider: string; model: string; resumed: boolean }
   | { type: "turn_started"; turn: number }
+  /**
+   * A model call of this turn timed out, failed or came back empty, and was sent again. Comes
+   * before the turn's `usage` event, whose neurons include the ones counted here.
+   */
+  | ({ type: "model_retry"; turn: number } & ModelRetry)
   | { type: "assistant_text"; turn: number; text: string }
   | { type: "thinking"; turn: number; text: string }
   | { type: "tool_call"; turn: number; call_id: string; tool: string; args: unknown }

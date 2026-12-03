@@ -25,10 +25,11 @@ import type {
   ModelClient,
   ModelRequest,
   ModelResponse,
+  ModelRetry,
   StopReason,
   TurnOptions,
 } from "./model.js";
-import { textBlock, toolUseBlock } from "./model.js";
+import { noteFailedTurn, textBlock, toolUseBlock } from "./model.js";
 
 export interface WorkersAiModel {
   /** Short key used in URLs and configuration. */
@@ -151,6 +152,15 @@ export function isAllowanceError(err: unknown): boolean {
     (err instanceof WorkersAiError && err.code === "allowance_used") ||
     ALLOWANCE_USED.test(String(err))
   );
+}
+
+/**
+ * The gateway's answer (HTTP 504, "model_timeout") when Workers AI did not reply within the
+ * gateway's own time limit. The call may still run and be billed, so the gateway has charged the
+ * run its estimate for it.
+ */
+function isGatewayTimeout(err: unknown): boolean {
+  return err instanceof WorkersAiError && err.code === "model_timeout";
 }
 
 // ---------------------------------------------------------------------------
@@ -277,66 +287,111 @@ export class WorkersAiModelClient implements ModelClient {
     return neuronsFor(this.config, promptTokens, input.max_completion_tokens);
   }
 
+  /** The gateway's estimate for a turn's request: what it checks against the reservation. */
+  estimateTurn(request: ModelRequest): number {
+    return this.estimateNeurons(this.toChatInput(request));
+  }
+
   async createTurn(request: ModelRequest, opts: TurnOptions = {}): Promise<ModelResponse> {
     const input = this.toChatInput(request);
-    let estimatedNeurons = 0;
+    // What the turn has consumed so far. Kept here, not in the calls below, so that a turn
+    // which fails in the end still reports what its calls cost.
+    const usage = {
+      input_tokens: 0,
+      output_tokens: 0,
+      cache_read_input_tokens: 0,
+      cache_creation_input_tokens: 0,
+    };
+    let neurons = 0;
+    let estimated = false;
+    const retries: ModelRetry[] = [];
+    const rounded = (n: number) => Math.round(n * 1000) / 1000;
 
-    const once = async (): Promise<ChatResponse> => {
+    type Call =
+      | { ok: true; raw: ChatResponse; ms: number }
+      | { ok: false; error: unknown; failure: ModelRetry };
+    const once = async (): Promise<Call> => {
       const timeout = AbortSignal.timeout(this.timeoutMs);
       const signal = opts.signal ? AbortSignal.any([opts.signal, timeout]) : timeout;
+      const started = Date.now();
       try {
-        return await raceSignal(this.runner(this.model, input, { signal }), signal);
-      } catch (err) {
-        // A request given up on may still run and be billed; count an estimate.
-        if (timeout.aborted && !opts.signal?.aborted)
-          estimatedNeurons += this.estimateNeurons(input);
-        throw err;
+        const raw = await raceSignal(this.runner(this.model, input, { signal }), signal);
+        return { ok: true, raw, ms: Date.now() - started };
+      } catch (error) {
+        const gaveUp = timeout.aborted && !opts.signal?.aborted;
+        const failure: ModelRetry = {
+          reason: gaveUp || isGatewayTimeout(error) ? "timeout" : "error",
+          message: error instanceof Error ? error.message : String(error),
+          duration_ms: Date.now() - started,
+        };
+        if (error instanceof WorkersAiError) failure.code = error.code;
+        // A call given up on may still run and be billed, so it counts as an estimate. The
+        // gateway does the same when it is the one that gives up (its 504 "model_timeout"):
+        // it charges the run its estimate for the call, which is this figure.
+        if (failure.reason === "timeout") {
+          const estimate = this.estimateNeurons(input);
+          neurons += estimate;
+          estimated = true;
+          failure.neurons = rounded(estimate);
+          failure.estimated = true;
+        }
+        return { ok: false, error, failure };
       }
     };
-    const attempt = async (): Promise<ChatResponse> => {
-      try {
-        return await once();
-      } catch (err) {
-        if (opts.signal?.aborted || isAllowanceError(err)) throw err;
-        if (err instanceof WorkersAiError && !err.retryable) throw err;
-        await new Promise((r) => setTimeout(r, 500));
-        return await once();
-      }
+    /** One call, sent a second time if the first fails in a way a retry can fix. */
+    const attempt = async (): Promise<{ raw: ChatResponse; ms: number }> => {
+      const first = await once();
+      if (first.ok) return first;
+      if (opts.signal?.aborted || isAllowanceError(first.error)) throw first.error;
+      if (first.error instanceof WorkersAiError && !first.error.retryable) throw first.error;
+      retries.push(first.failure);
+      await new Promise((r) => setTimeout(r, 500));
+      const second = await once();
+      if (second.ok) return second;
+      throw second.error;
     };
-
-    let raw = await attempt();
-    let parsed = this.parse(raw);
-    let neurons = parsed.neurons;
-    let usage = parsed.usage;
-    // Now and then a model ends its turn with nothing readable; ask once more.
-    if (!parsed.text && parsed.calls.length === 0 && parsed.finish !== "length") {
-      raw = await attempt();
-      parsed = this.parse(raw);
+    const reply = async () => {
+      const { raw, ms } = await attempt();
+      const parsed = this.parse(raw);
       neurons += parsed.neurons;
-      usage = {
-        input_tokens: usage.input_tokens + parsed.usage.input_tokens,
-        output_tokens: usage.output_tokens + parsed.usage.output_tokens,
-      };
-    }
-
-    const content: ContentBlock[] = [];
-    if (parsed.text) content.push(textBlock(parsed.text));
-    for (const call of parsed.calls) content.push(toolUseBlock(call.id, call.name, call.input));
-    let stop: StopReason = "end_turn";
-    if (parsed.calls.length > 0) stop = "tool_use";
-    if (parsed.finish === "length") stop = "max_tokens";
-    return {
-      content,
-      stop_reason: stop,
-      usage: {
-        input_tokens: usage.input_tokens,
-        output_tokens: usage.output_tokens,
-        cache_read_input_tokens: 0,
-        cache_creation_input_tokens: 0,
-      },
-      model: this.model,
-      neurons: Math.round((neurons + estimatedNeurons) * 1000) / 1000,
+      usage.input_tokens += parsed.usage.input_tokens;
+      usage.output_tokens += parsed.usage.output_tokens;
+      return { parsed, ms };
     };
+
+    try {
+      const first = await reply();
+      let parsed = first.parsed;
+      // Now and then a model ends its turn with nothing readable; ask once more.
+      if (!parsed.text && parsed.calls.length === 0 && parsed.finish !== "length") {
+        retries.push({
+          reason: "empty_reply",
+          message: "The reply had no readable text and no tool call.",
+          duration_ms: first.ms,
+          neurons: rounded(parsed.neurons),
+        });
+        parsed = (await reply()).parsed;
+      }
+
+      const content: ContentBlock[] = [];
+      if (parsed.text) content.push(textBlock(parsed.text));
+      for (const call of parsed.calls) content.push(toolUseBlock(call.id, call.name, call.input));
+      let stop: StopReason = "end_turn";
+      if (parsed.calls.length > 0) stop = "tool_use";
+      if (parsed.finish === "length") stop = "max_tokens";
+      const response: ModelResponse = {
+        content,
+        stop_reason: stop,
+        usage,
+        model: this.model,
+        neurons: rounded(neurons),
+      };
+      if (retries.length > 0) response.retries = retries;
+      return response;
+    } catch (error) {
+      noteFailedTurn(error, { usage, neurons: rounded(neurons), retries, estimated });
+      throw error;
+    }
   }
 
   private parse(raw: ChatResponse) {

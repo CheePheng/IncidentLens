@@ -2,7 +2,7 @@
  * The gateway's HTTP API. The investigation harness runs in the browser (or the
  * CLI); this API meters and forwards its model calls to Workers AI.
  *
- *   GET  /api/status                 today's live-run allowance for this visitor
+ *   GET  /api/status                 today's allowance, and what a visitor or recorder run reserves
  *   POST /api/runs                   reserve neurons for one live run → run id + token
  *   POST /api/ai/run                 one model call within a run (Bearer run token)
  *   POST /api/runs/<id>/finish       release the run's unused reservation

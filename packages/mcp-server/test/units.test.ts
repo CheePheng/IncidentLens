@@ -45,7 +45,7 @@ describe("bounded output", () => {
     expect(toBoundedJson({ a: [1, 2, 3] }, 100)).toBe('{"a":[1,2,3]}');
   });
 
-  it("halves the largest array and flags truncation", () => {
+  it("cuts the largest array to fit and flags truncation", () => {
     const value = {
       small: [1, 2],
       items: Array.from({ length: 200 }, (_, i) => ({ i, text: "x".repeat(40) })),

@@ -4,17 +4,30 @@
  *   npm run investigate -- --scenario checkout-latency                      # rule-based baseline (offline, free)
  *   npm run investigate -- --scenario checkout-latency --agent claude       # Claude (billed API calls)
  *   npm run investigate -- --scenario checkout-latency --agent workers-ai \
- *     --gateway https://<worker>.workers.dev --record run.json              # Workers AI via the metered gateway
+ *     --gateway https://<worker>.workers.dev \
+ *     --record checkout-latency.gemma-4.json                                # Workers AI via the metered gateway
  *
  * Workers AI runs go through the hosted gateway, which counts every neuron
  * against the app's daily cap. They need INCIDENTLENS_RECORDER_KEY (the
  * gateway's RECORDER_KEY secret) so they are not limited like a visitor.
  *
  * Progress goes to stderr; the full result is written to .incidentlens/runs/
- * (gitignored). --record also writes a replayable recording.
+ * (gitignored). --record also writes a replayable recording, which the web app
+ * publishes as it is, so:
+ * - the file name must start with the scenario id (the site reads the incident from it);
+ * - an existing file is replaced only with --force;
+ * - the agent must be an AI (workers-ai or claude): a rule-based run is refused unless
+ *   --allow-baseline is given, for a test;
+ * - the harness must be committed: uncommitted changes under the harness paths, or a commit
+ *   git cannot read, are refused unless --allow-dirty-harness is given, for a test;
+ * - a run that ends as "failed" (a model call could not be made: allowance used up,
+ *   timeouts, network) is not a result. Its recording is kept beside the result file
+ *   instead and the command exits 1. Run that scenario again.
+ * All but the last are checked before anything is reserved or spent. The recording says which
+ * commit made it, and whether the harness had uncommitted changes.
  */
 import { mkdir, writeFile } from "node:fs/promises";
-import { dirname, join } from "node:path";
+import { join } from "node:path";
 import { parseArgs } from "node:util";
 import { generateScenario, hasScenario, listScenarios } from "@incidentlens/scenarios";
 import { MemoryTelemetryBackend } from "@incidentlens/telemetry";
@@ -28,11 +41,22 @@ import { toRecording } from "../recording.js";
 import {
   DEFAULT_WORKERS_AI_MODEL,
   findWorkersAiModel,
+  type GatewayMeter,
   type GatewayRun,
   gatewayRunner,
   WorkersAiModelClient,
 } from "../workers-ai.js";
 import { WORKERS_AI_RUN } from "../workers-ai-settings.js";
+import { HARNESS_PATHS, readHarnessVersion } from "./harness.js";
+import {
+  agentRecordingProblem,
+  exitCodeFor,
+  harnessRecordingProblem,
+  recordPathProblem,
+  type SavedRecording,
+  saveRecording,
+  timeoutNotice,
+} from "./record.js";
 
 const { values } = parseArgs({
   options: {
@@ -43,6 +67,9 @@ const { values } = parseArgs({
     "max-cost": { type: "string", default: "2" },
     gateway: { type: "string" },
     record: { type: "string" },
+    force: { type: "boolean", default: false },
+    "allow-baseline": { type: "boolean", default: false },
+    "allow-dirty-harness": { type: "boolean", default: false },
     out: { type: "string", default: ".incidentlens/runs" },
     quiet: { type: "boolean", default: false },
   },
@@ -52,12 +79,34 @@ const err = (s: string) => process.stderr.write(`${s}\n`);
 
 if (!values.scenario || !hasScenario(values.scenario)) {
   err(
-    "Usage: npm run investigate -- --scenario <id> [--agent baseline|claude|workers-ai] [--model id] [--gateway url] [--record file]",
+    "Usage: npm run investigate -- --scenario <id> [--agent baseline|claude|workers-ai] [--model id] [--gateway url] [--record file [--force] [--allow-baseline] [--allow-dirty-harness]]",
   );
   err("Scenarios:");
   for (const s of listScenarios()) err(`  ${s.id.padEnd(26)} ${s.title}`);
   process.exit(1);
 }
+
+const harness = readHarnessVersion();
+// Checked before anything is reserved or spent: a run that could not be saved, or that the
+// site must not publish, is not started.
+if (values.record) {
+  const problem =
+    recordPathProblem(values.record, values.scenario, values.force) ??
+    agentRecordingProblem(values.agent!, values["allow-baseline"]!) ??
+    harnessRecordingProblem(harness, values["allow-dirty-harness"]!);
+  if (problem) {
+    err(problem);
+    process.exit(1);
+  }
+  if (!harness) {
+    err("Could not read the commit from git: the recording will not say which harness made it.");
+  } else if (harness.dirty) {
+    err(
+      `Uncommitted changes under ${HARNESS_PATHS.join(", ")}: the recording will say it was made on commit ${harness.commit.slice(0, 7)} with a modified harness.`,
+    );
+  }
+}
+await mkdir(values.out!, { recursive: true });
 
 const g = generateScenario(values.scenario);
 let model: ModelClient;
@@ -66,6 +115,8 @@ let budgets: Partial<Budgets> = { maxCostUsd: Number(values["max-cost"]) };
 let maxOutputChars: number | undefined;
 let keepRecentToolResults: number | undefined;
 let finishRun: (() => Promise<void>) | undefined;
+/** What the gateway says the run has used, as of the last call it answered. */
+let meter: GatewayMeter | undefined;
 
 if (values.agent === "baseline") {
   model = new BaselineModelClient();
@@ -104,7 +155,14 @@ if (values.agent === "baseline") {
     model: config.key,
     keepRecentToolResults: WORKERS_AI_RUN.keepRecentToolResults,
     maxOutputTokens: WORKERS_AI_RUN.maxOutputTokens,
-    runner: gatewayRunner({ url: `${base}/api/ai/run`, run, modelKey: config.key }),
+    runner: gatewayRunner({
+      url: `${base}/api/ai/run`,
+      run,
+      modelKey: config.key,
+      onMeter: (m) => {
+        meter = m;
+      },
+    }),
   });
   label = config.label;
   budgets = WORKERS_AI_RUN.budgets(run.reserved);
@@ -160,6 +218,21 @@ const onEvent = (e: InvestigationEvent) => {
     case "report_rejected":
       err(`  ✗ report rejected: ${short(e.issues.join("; "), 300)}`);
       break;
+    case "model_retry": {
+      const what =
+        e.reason === "empty_reply"
+          ? "came back empty"
+          : e.reason === "timeout"
+            ? "timed out"
+            : "failed";
+      const counted = e.neurons
+        ? `; ${e.estimated ? "an estimated " : ""}${e.neurons} neurons counted for it`
+        : "";
+      err(
+        `  ↻ a model call ${what} after ${(e.duration_ms / 1000).toFixed(1)} s (${short(e.message)}) and was sent again${counted}`,
+      );
+      break;
+    }
     case "usage":
       if (e.neurons !== undefined)
         err(
@@ -200,8 +273,30 @@ if (result.report) {
 err(
   `Turns ${result.turns}, tool calls ${result.toolCalls.length}, findings ${result.findings.filter((f) => f.verified).length}/${result.findings.length} verified, ${result.usage.input_tokens + result.usage.cache_read_input_tokens} input / ${result.usage.output_tokens} output tokens${result.neurons ? `, ${Math.round(result.neurons)} neurons` : ""}, cost $${result.costUsd.toFixed(4)}${result.costComplete ? "" : " (incomplete)"}`,
 );
+const timedOut = timeoutNotice(result.status, events);
+if (timedOut) err(timedOut);
 
-await mkdir(values.out!, { recursive: true });
+// The gateway charges what Workers AI reports, and its own estimate for a call that timed out.
+// The run counts the same, so the two totals should agree: say whether they do.
+const gatewayMeter = meter as GatewayMeter | undefined;
+if (gatewayMeter) {
+  const spent = Math.round(gatewayMeter.spent * 10) / 10;
+  const counted = Math.round(result.neurons * 10) / 10;
+  if (result.status === "failed") {
+    err(
+      `Gateway meter after the last call it answered: ${spent} of ${gatewayMeter.reserved} neurons.`,
+    );
+  } else if (Math.abs(gatewayMeter.spent - result.neurons) > 0.5) {
+    err(
+      `Gateway meter: ${spent} of ${gatewayMeter.reserved} neurons, but the run counted ${counted}. The recording carries the run's count.`,
+    );
+  } else {
+    err(
+      `Gateway meter: ${spent} of ${gatewayMeter.reserved} neurons, the same as the run counted.`,
+    );
+  }
+}
+
 const file = join(
   values.out!,
   `${new Date().toISOString().replace(/[:.]/g, "-")}-${values.scenario}-${values.agent}.json`,
@@ -210,13 +305,22 @@ const { state: _state, ...rest } = result;
 await writeFile(
   file,
   JSON.stringify(
-    { scenario: g.info, brief: g.brief, provider: model.provider, model: model.model, ...rest },
+    {
+      scenario: g.info,
+      brief: g.brief,
+      provider: model.provider,
+      model: model.model,
+      ...(harness ? { harness } : {}),
+      ...(gatewayMeter ? { gatewayMeter } : {}),
+      ...rest,
+    },
     null,
     2,
   ),
 );
 err(`Saved ${file}`);
 
+let saved: SavedRecording | undefined;
 if (values.record) {
   const settings: Parameters<typeof toRecording>[0]["settings"] = { budgets };
   if (maxOutputChars !== undefined) settings.maxOutputChars = maxOutputChars;
@@ -224,12 +328,26 @@ if (values.record) {
   const recording = toRecording({
     scenario: g.info.id,
     agent: { provider: model.provider, model: model.model, label },
+    harness,
     settings,
     brief: g.brief,
     events,
     result,
   });
-  await mkdir(dirname(values.record), { recursive: true });
-  await writeFile(values.record, `${JSON.stringify(recording)}\n`);
-  err(`Recording written to ${values.record}`);
+  saved = await saveRecording({
+    recording,
+    file: values.record,
+    force: values.force,
+    resultFile: file,
+  });
+  err(
+    saved.published
+      ? `Recording written to ${saved.file}`
+      : `${saved.reason} The recording is kept at ${saved.file}`,
+  );
 }
+
+// With --quiet the run's last event was not printed, and a failure must not pass unseen.
+if (result.status === "failed" && values.quiet) err(`failed: ${result.reason}`);
+// 1 for a failed run, or a recording that is not where --record said (see exitCodeFor).
+if (exitCodeFor(result.status, saved) !== 0) process.exitCode = 1;

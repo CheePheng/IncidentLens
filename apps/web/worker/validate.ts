@@ -7,6 +7,13 @@
  * system prompt, exactly the IncidentLens tool set, bounded sizes and a capped
  * reply length. The forwarded input is rebuilt from the validated fields only.
  * The neuron reservation per run is the hard limit; this is the soft one.
+ *
+ * "Exactly the tool set" applies to the tools a request offers, which decide
+ * what the model can call. The calls already in the conversation are a record
+ * of what the model did, including calls the harness refused (a tool that does
+ * not exist, or several calls in one reply), so they are only checked for
+ * shape and size. Rejecting them would end a run the harness is built to
+ * continue: every later request carries the same history.
  */
 import type {
   ChatInput,
@@ -48,7 +55,18 @@ export const LIMITS = {
   maxMessages: 160,
   maxSystemChars: 12_000,
   maxMessageChars: 30_000,
-  maxToolCallsPerMessage: 8,
+  /**
+   * Calls in one assistant message of the conversation. One reply can hold many: a run's
+   * tool-call budget (16 for Workers AI runs) does not count record_finding, and a reply cut
+   * off at the token limit can repeat a small call about eighty times. The harness answers
+   * every call with a message of its own, so a conversation within `maxMessages` never has
+   * more calls than that in one message: the two limits are the same number, and this one
+   * only stops a request that is not such a conversation. Tests check it against
+   * `maxMessages` and against the packages' budget.
+   */
+  maxToolCallsPerMessage: 160,
+  /** Length of a tool name in such a call (the names offered in `tools` are checked exactly). */
+  maxToolNameChars: 128,
   maxArgumentChars: 8_000,
   maxToolsChars: 40_000,
   maxCompletionTokens: 1_500,
@@ -62,6 +80,14 @@ const isObject = (v: unknown): v is Record<string, unknown> =>
   typeof v === "object" && v !== null && !Array.isArray(v);
 const isShortId = (v: unknown) => typeof v === "string" && /^[A-Za-z0-9_.:-]{1,80}$/.test(v);
 const toolNames = new Set<string>(INVESTIGATION_TOOLS);
+/**
+ * The name of a call the model made in an earlier turn. Any name of sensible length: a
+ * model can call a tool that was never offered ("run_command", "default_api:search_logs"),
+ * the harness answers such a call with an error, and the call stays in the conversation
+ * for the rest of the run.
+ */
+const isCalledName = (v: unknown): v is string =>
+  typeof v === "string" && v.length >= 1 && v.length <= LIMITS.maxToolNameChars;
 
 export function validateChatInput(raw: unknown, model: WorkersAiModel): Validated {
   const fail = (message: string): Validated => ({ ok: false, message });
@@ -106,8 +132,7 @@ export function validateChatInput(raw: unknown, model: WorkersAiModel): Validate
             if (
               !fn ||
               !isShortId((c as Record<string, unknown>).id) ||
-              typeof fn.name !== "string" ||
-              !toolNames.has(fn.name) ||
+              !isCalledName(fn.name) ||
               typeof fn.arguments !== "string" ||
               fn.arguments.length > LIMITS.maxArgumentChars
             ) {

@@ -15,6 +15,13 @@ export interface AttributeComparison {
   /** Max share difference across values; higher means more distinctive. */
   score: number;
   values: AttributeValueDelta[];
+  /**
+   * Other keys whose top value (`values[0]`) is on exactly the same spans as this key's top
+   * value, so their scores are equal too: one finding under several names (a canary that is one
+   * pod has its own version, pod name, node and zone). Their order among themselves says
+   * nothing. Absent when there are none.
+   */
+  sameSpansAs?: string[];
 }
 
 /** Keys that are unique per request and therefore never explain a cohort. */
@@ -60,6 +67,10 @@ export interface CompareAttributesOptions {
  * slow spans) and a baseline cohort (everything else), in the spirit of
  * "BubbleUp"-style analysis. Returns the attributes whose value distribution
  * differs most.
+ *
+ * Keys that tie because their top values are on the very same spans are marked as such
+ * (`sameSpansAs`) and kept next to each other: nothing in the data tells them apart, so no order
+ * of them is a ranking.
  */
 export function compareAttributes(
   target: readonly Span[],
@@ -109,5 +120,43 @@ export function compareAttributes(
     if (score <= 0.05) continue;
     out.push({ key, score, values: deltas.slice(0, 4) });
   }
-  return out.sort((a, b) => b.score - a.score || a.key.localeCompare(b.key)).slice(0, limit);
+
+  // Which keys are the same finding: their top values are on exactly the same spans. Only keys
+  // whose top values have the same counts can be, so only those are compared span by span.
+  const all = [...target, ...baseline];
+  const candidates = new Map<string, AttributeComparison[]>();
+  for (const c of out) {
+    const top = c.values[0]!;
+    const counted = `${c.score}/${top.targetCount}/${top.baselineCount}`;
+    candidates.set(counted, [...(candidates.get(counted) ?? []), c]);
+  }
+  /** The first key, by name, of the set of keys a key shares its spans with (itself if none). */
+  const anchor = new Map<string, string>();
+  for (const sameCounts of candidates.values()) {
+    if (sameCounts.length < 2) continue;
+    const sameSpans = new Map<string, AttributeComparison[]>();
+    for (const c of sameCounts) {
+      const value = c.values[0]!.value;
+      const carriers = all.map((s) =>
+        (s.attributes[c.key] ?? s.resource[c.key]) === value ? 1 : 0,
+      );
+      const spans = carriers.join("");
+      sameSpans.set(spans, [...(sameSpans.get(spans) ?? []), c]);
+    }
+    for (const group of sameSpans.values()) {
+      if (group.length < 2) continue;
+      const keys = group.map((c) => c.key).sort((x, y) => x.localeCompare(y));
+      for (const c of group) {
+        c.sameSpansAs = keys.filter((k) => k !== c.key);
+        anchor.set(c.key, keys[0]!);
+      }
+    }
+  }
+  const anchorOf = (c: AttributeComparison) => anchor.get(c.key) ?? c.key;
+  return out
+    .sort(
+      (x, y) =>
+        y.score - x.score || anchorOf(x).localeCompare(anchorOf(y)) || x.key.localeCompare(y.key),
+    )
+    .slice(0, limit);
 }
